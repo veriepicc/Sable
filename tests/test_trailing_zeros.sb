@@ -1,0 +1,12 @@
+fn check_bits(bits: ulong) -> int => trailing_zeros(bits)
+fn masked_high(bits: ulong) -> int => trailing_zeros(bits | (0x8000000000000000 as ulong))
+fn masked_low(bits: ulong) -> int => trailing_zeros(32 | bits)
+fn masked_zero(bits: ulong) -> int => trailing_zeros(bits | 0)
+
+fn main() -> int {
+    if check_bits(0) != 64 || check_bits(1) != 0 || check_bits(0x8000000000000000 as ulong) != 63 { return 1 }
+    if check_bits(0x10400) != 10 || trailing_zeros(0) != 64 || trailing_zeros(40) != 3 { return 2 }
+    if masked_high(0) != 63 || masked_high(1024) != 10 { return 3 }
+    if masked_low(0) != 5 || masked_low(4) != 2 || masked_zero(0) != 64 { return 4 }
+    return 0
+}

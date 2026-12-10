@@ -1,0 +1,14 @@
+fn run(seed: ulong) -> ulong {
+    var x = seed
+    var i = 0
+    while i < 20000000 {
+        x = x * 6364136223846793005 + (i as ulong)
+        x = x + (x % 100)
+        i = i + 1
+    }
+    return x
+}
+
+fn main() -> int {
+    return (run(314159) & 4294967295) as int
+}

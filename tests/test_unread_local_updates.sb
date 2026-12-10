@@ -1,0 +1,27 @@
+fn report_update() -> int {
+    println("update ran")
+    return 1
+}
+
+fn main() -> int {
+    var dead: int = 0
+    var live: int = 0
+    var observed: int = 0
+    var effect: int = 0
+    let addr = (&observed) as *int
+    var i = 0
+    while i < 17 {
+        if (i & 1) == 0 {
+            dead = dead + 1
+        } else {
+            dead = dead - 3
+        }
+        live = live + 2
+        observed = observed + 5
+        i = i + 1
+    }
+    effect = effect + report_update()
+    if live != 34 { return 1 }
+    if addr[0] != 85 { return 2 }
+    return 0
+}

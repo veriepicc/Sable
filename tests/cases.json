@@ -230,6 +230,12 @@
     "File": "tests/test_simd_avx512_loop_kernel.sb"
   },
   {
+    "kind": "stress",
+    "Name": "test_simd_parallel_index",
+    "File": "tests/test_simd_parallel_index.sb",
+    "ExpectedExit": 0
+  },
+  {
     "kind": "compile",
     "Name": "test_stdlib_expanded",
     "File": "tests/test_stdlib_expanded.sb"
@@ -1117,6 +1123,11 @@
   },
   {
     "kind": "stress",
+    "Name": "tests/stress_concurrency/positive/pfor_lazy_growth.sb",
+    "File": "tests/stress_concurrency/positive/pfor_lazy_growth.sb"
+  },
+  {
+    "kind": "stress",
     "Name": "tests/stress_concurrency/positive/pfor_linked_list.sb",
     "File": "tests/stress_concurrency/positive/pfor_linked_list.sb"
   },
@@ -1963,6 +1974,74 @@
       "bitset: all tests passed\n"
     ],
     "RuntimeTimeoutSeconds": 10
+  },
+  {
+    "kind": "stress",
+    "Name": "test_unread_local_updates",
+    "File": "tests/test_unread_local_updates.sb",
+    "ExpectedExit": 0,
+    "ExpectedRuntimeOutputContains": ["update ran"]
+  },
+  {
+    "kind": "stress",
+    "Name": "test_shared_induction",
+    "File": "tests/test_shared_induction.sb",
+    "ExpectedExit": 0
+  },
+  {
+    "kind": "stress",
+    "Name": "test_closed_integer_loop",
+    "File": "tests/test_closed_integer_loop.sb",
+    "ExpectedExit": 0
+  },
+  {
+    "kind": "stress",
+    "Name": "test_virtual_private_buffer",
+    "File": "tests/test_virtual_private_buffer.sb",
+    "ExpectedExit": 0,
+    "ExpectedRuntimeOutputContains": ["unread iteration ran"]
+  },
+  {
+    "kind": "stress",
+    "Name": "test_trailing_zeros",
+    "File": "tests/test_trailing_zeros.sb",
+    "ExpectedExit": 0
+  },
+  {
+    "kind": "stress",
+    "Name": "test_byte_private_buffer",
+    "File": "tests/test_byte_private_buffer.sb",
+    "ExpectedExit": 0
+  },
+  {
+    "kind": "stress",
+    "Name": "test_narrow_private_buffer",
+    "File": "tests/test_narrow_private_buffer.sb",
+    "ExpectedExit": 0
+  },
+  {
+    "kind": "stress",
+    "Name": "test_packed",
+    "File": "tests/test_packed.sb",
+    "ExpectedExit": 0
+  },
+  {
+    "kind": "stress",
+    "Name": "test_integer_expression_plan",
+    "File": "tests/test_integer_expression_plan.sb",
+    "ExpectedExit": 0
+  },
+  {
+    "kind": "stress",
+    "Name": "test_unsigned_div_constants",
+    "File": "tests/test_unsigned_div_constants.sb",
+    "ExpectedExit": 0
+  },
+  {
+    "kind": "stress",
+    "Name": "test_fixed_substring",
+    "File": "tests/test_fixed_substring.sb",
+    "ExpectedExit": 0
   },
   {
     "kind": "stress",

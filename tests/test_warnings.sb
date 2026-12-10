@@ -154,7 +154,7 @@ function int new_warning_kinds() {
     if rc != 42 { return 5 }
     if rv != 0 { return 6 }
     // keep the rest live so they are still analyzed
-    if sp == 5 { return cc }
+    if sp == 5 { return 0 }
     if bs == 0 { return ac }
     return 0
 }

@@ -1,0 +1,36 @@
+fn check_slice(src: str, piece: str, count: int) -> bool {
+    if piece == 0 { return false }
+    for i in range(0, count) {
+        if piece[i] != src[i + 3] { return false }
+    }
+    return string_length(piece) == count
+}
+
+fn main() -> int {
+    let src = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijk"
+    let p7 = string_substring(src, 3, 7)
+    if !check_slice(src, p7, 7) { return 7 }
+    free(p7)
+    let p8 = string_substring(src, 3, 8)
+    if !check_slice(src, p8, 8) { return 8 }
+    free(p8)
+    let p9 = string_substring(src, 3, 9)
+    if !check_slice(src, p9, 9) { return 9 }
+    free(p9)
+    let p15 = string_substring(src, 3, 15)
+    if !check_slice(src, p15, 15) { return 15 }
+    free(p15)
+    let p16 = string_substring(src, 3, 16)
+    if !check_slice(src, p16, 16) { return 16 }
+    free(p16)
+    let p63 = string_substring(src, 3, 63)
+    if !check_slice(src, p63, 63) { return 63 }
+    free(p63)
+    let p64 = string_substring(src, 3, 64)
+    if !check_slice(src, p64, 64) { return 64 }
+    free(p64)
+    let p65 = string_substring(src, 3, 65)
+    if !check_slice(src, p65, 65) { return 65 }
+    free(p65)
+    return 0
+}

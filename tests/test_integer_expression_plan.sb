@@ -1,0 +1,20 @@
+fn calculate(a: int, b: int, c: int, d: int) -> int {
+    var x = a
+    var i = 0
+    while i < 3 {
+        x = ((x + b) * (c - d)) - ((x & 15) | (b ^ d))
+        i = i + 1
+    }
+    return x
+}
+
+fn wide(a: ulong, b: ulong) -> ulong {
+    return (a - (b + 0x8000000000000000)) ^ (a * (3 + 2))
+}
+
+fn main() -> int {
+    if calculate(19, 3, 10, 4) != 4529 { return 1 }
+    if calculate(2, 5, 7, 3) != 422 { return 2 }
+    if wide(5, 9) != 0x7fffffffffffffe5 { return 3 }
+    return 0
+}

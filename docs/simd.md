@@ -4,6 +4,19 @@ Sable automatically vectorizes `parallel for` loops into AVX2 / AVX-512 instruct
 
 For normal numeric array loops, prefer `parallel for` over manual intrinsics.
 
+## Private Buffers
+
+The compiler can use narrower storage internally for some non-escaping integer
+buffers when it proves the values fit. Sable's visible types do not change.
+For pure integer maps with only a few statically known reads, it can also
+compute those values directly, without running the writer loop. It retains
+the final buffer's allocation and free and preserves null-safe indexed reads.
+Calls, pointer escapes, and unproven accesses keep the usual path.
+
+These are different wins: narrowing reduces memory traffic for a loop that
+still runs; skipping materialization removes the loop. A speedup from the
+second optimization does not measure SIMD throughput.
+
 ## Feature Detection
 
 ```c

@@ -250,35 +250,34 @@ function bool strbuf_append_int(StrBuf buf, i64 value) {
         neg = true
         mag = (0 - value) as u64
     }
+    let pairs = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899" as ptr
     let base = buf.data
-    var pos = buf.len + 23
-    var digits = 0
-    while mag >= 4294967296 {
-        let quotient = mag / 10
-        mem_write_i8(base + pos, 48 + ((mag - quotient * 10) as int))
+    var pos = needed
+    while mag >= 100 {
+        let quotient = mag / 100
+        let pair = (mag - quotient * 100) as int
+        pos = pos - 2
+        mem_write_i16(base + pos, mem_read_i16(pairs + pair * 2))
         mag = quotient
-        pos = pos - 1
-        digits = digits + 1
     }
-    loop {
-        let quotient = (mag * 3435973837) >> 35
-        mem_write_i8(base + pos, 48 + ((mag - quotient * 10) as int))
-        mag = quotient
+    if mag >= 10 {
+        pos = pos - 2
+        mem_write_i16(base + pos, mem_read_i16(pairs + (mag as int) * 2))
+    } else {
         pos = pos - 1
-        digits = digits + 1
-        if mag == 0 { break }
+        mem_write_i8(base + pos, 48 + (mag as int))
     }
     if neg {
-        mem_write_i8(base + pos, 45)
         pos = pos - 1
-        digits = digits + 1
+        mem_write_i8(base + pos, 45)
     }
-    let dst = base + buf.len
-    let src = base + pos + 1
-    var k = 0
-    while k < digits {
-        mem_write_i8(dst + k, mem_read_i8(src + k))
-        k = k + 1
+    let digits = needed - pos
+    if digits <= 8 {
+        // the reserved scratch ends at needed, so load from inside it even for one digit
+        let tail = mem_read(base + needed - 8) as ulong
+        mem_write(base + buf.len, tail >> ((8 - digits) * 8))
+    } else {
+        mem.move(base + buf.len, base + pos, digits)
     }
     buf.len = buf.len + digits
     return true

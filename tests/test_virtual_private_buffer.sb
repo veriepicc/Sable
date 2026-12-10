@@ -1,0 +1,33 @@
+fn calculate() -> int {
+    let n = 100003
+    let input = malloc(n * 8) as *int
+    let output = malloc(n * 8) as *int
+    parallel for i in range(0, n) { input[i] = i * 5 + 2 }
+    parallel for i in range(0, n) { output[i] = input[i] * 3 - i }
+    let mid = n / 2
+    let a = output[mid]
+    let b = output[n - 1]
+    free(input)
+    free(output)
+    return a + b
+}
+
+fn observed_producer(i: int) -> int {
+    if i == 130 { println("unread iteration ran") }
+    return i * 7
+}
+
+fn calculate_with_effect() -> int {
+    let n = 131
+    let output = malloc(n * 8) as *int
+    parallel for i in range(0, n) { output[i] = observed_producer(i) }
+    let a = output[13]
+    free(output)
+    return a
+}
+
+fn main() -> int {
+    if calculate() != 2100054 { return 1 }
+    if calculate_with_effect() != 91 { return 2 }
+    return 0
+}

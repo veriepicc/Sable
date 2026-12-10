@@ -1,0 +1,7 @@
+using AppClock = fn(ptr) -> int
+
+fn app_ticks(clock: AppClock) -> int {
+    var stamp = 0
+    if clock((&stamp) as ptr) == 0 { return 0 }
+    return stamp
+}

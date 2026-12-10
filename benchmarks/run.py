@@ -18,6 +18,7 @@ import shutil
 import platform
 import argparse
 import json
+import signal
 import subprocess
 import zipfile
 import urllib.request
@@ -53,9 +54,9 @@ BENCHMARKS = [
         "c_macro": 3,
     },
     {
-        "id": "general",
-        "name": "General Logic (6M iter)",
-        "desc": "Control flow folding, conditionals, and math blend",
+        "id": "general_closed_loop",
+        "name": "Closed Logic Loop (6M iter)",
+        "desc": "Control-flow and closed-loop work elimination; not runtime input throughput",
         "sable_file": ROOT_DIR / "tests" / "benchmark_general.sb",
         "c_macro": 4,
     },
@@ -210,22 +211,22 @@ def run_proc(cmd, cwd=None, env=None, mem=False):
     env["WINEDEBUG"] = "-all"
     return subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, env=env, timeout=120)
 
-def run_proc_mem(cmd):
+def run_proc_mem(cmd, timeout=120):
     # like run_proc but also captures the child's peak resident memory:
     # win32 peak working set via GetProcessMemoryInfo, linux VmHWM polling
     env = os.environ.copy()
     env["WINEDEBUG"] = "-all"
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     peak = 0
     if sys.platform.startswith("win"):
         import ctypes
         from ctypes import wintypes
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
         k32 = ctypes.windll.kernel32
         # GetProcessMemoryInfo lives in psapi.dll; kernel32 only exports the K32 alias
         getmem = getattr(ctypes.windll.psapi, "GetProcessMemoryInfo", None) or \
             getattr(k32, "K32GetProcessMemoryInfo", None)
         h = k32.OpenProcess(0x0400 | 0x0010, False, p.pid)
-        out, err = p.communicate(timeout=120)
+        out, err = p.communicate(timeout=timeout)
         if h:
             class PMC(ctypes.Structure):
                 _fields_ = [
@@ -241,16 +242,32 @@ def run_proc_mem(cmd):
                 peak = int(pmc.PeakWorkingSetSize)
             k32.CloseHandle(h)
     else:
-        status = Path(f"/proc/{p.pid}/status")
-        while p.poll() is None:
+        with tempfile.TemporaryFile(mode='w+', encoding='utf-8', errors='replace') as stdout, \
+                tempfile.TemporaryFile(mode='w+', encoding='utf-8', errors='replace') as stderr:
+            p = subprocess.Popen(cmd, stdout=stdout, stderr=stderr, env=env, start_new_session=True)
+            deadline = time.monotonic() + timeout
+            status = Path(f"/proc/{p.pid}/status")
             try:
-                for line in status.read_text().splitlines():
-                    if line.startswith("VmHWM:"):
-                        peak = max(peak, int(line.split()[1]) * 1024)
-            except OSError:
-                pass
-            time.sleep(0.002)
-        out, err = p.communicate(timeout=120)
+                while p.poll() is None:
+                    if time.monotonic() >= deadline:
+                        raise subprocess.TimeoutExpired(cmd, timeout)
+                    try:
+                        for line in status.read_text().splitlines():
+                            if line.startswith("VmHWM:"):
+                                peak = max(peak, int(line.split()[1]) * 1024)
+                    except OSError:
+                        pass
+                    time.sleep(0.002)
+            except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                p.wait(timeout=10)
+                raise
+            stdout.seek(0)
+            stderr.seek(0)
+            out, err = stdout.read(), stderr.read()
     return subprocess.CompletedProcess(cmd, p.returncode, out, err), peak
 
 def execute_binary(exe_path, runs=4, warmup=1):

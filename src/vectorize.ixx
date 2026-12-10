@@ -4,11 +4,12 @@ import std;
 
 export namespace sable::vectorize {
 
-// kernel abi: (void* const* buffers, uint64_t count, uint64_t start_index)
+// kernel abi: (const uint64_t* arguments, uint64_t count, uint64_t start_index)
+// argument slots hold either slice pointers or uniform scalar bits
 // map: writes buffers[output]
 // sum: returns accumulated bits in rax
 enum class Element { i32, i64, f32, f64 };
-enum class Op { load, constant, index, shl_imm, add, sub, mul, bit_and, bit_or, bit_xor };
+enum class Op { load, constant, uniform, index, shl_imm, add, sub, mul, bit_and, bit_or, bit_xor };
 enum class Result { map, sum };
 enum class Width { avx2, avx512, sse2 };
 using Value = std::uint16_t;
@@ -26,6 +27,7 @@ struct Loop {
     std::vector<Node> nodes;
     Value root = 0;
     bool reassociate_fp = false;
+    bool byte_output = false;
 };
 
 // target cpu capabilities
@@ -95,14 +97,19 @@ inline std::optional<Loop> optimize_dag(const Loop& src, std::string& reason) {
         return reject("unsupported result operation");
     if (src.result == Result::sum && floating(src.element) && !src.reassociate_fp)
         return reject("floating reduction requires explicit reassociation permission");
+    if (src.byte_output && (src.result != Result::map || src.element != Element::i32))
+        return reject("byte stores require a 32-bit integer map");
 
     std::vector<bool> live(src.nodes.size());
     live[src.root] = true;
     for (std::size_t i = src.nodes.size(); i-- > 0;) {
         if (!live[i]) continue;
         const auto& n = src.nodes[i];
+        if (src.byte_output && n.op == Op::load)
+            return reject("byte output with memory inputs requires mixed buffer strides");
         if (n.op < Op::load || n.op > Op::bit_xor) return reject("unsupported operation");
-        if (n.op == Op::load && n.bits >= src.buffers) return reject("invalid input buffer");
+        if ((n.op == Op::load || n.op == Op::uniform) && n.bits >= src.buffers)
+            return reject("invalid input argument");
         if (n.op == Op::shl_imm) {
             if (n.a >= i || floating(src.element)) return reject("invalid shift node");
             live[n.a] = true;
@@ -120,6 +127,7 @@ inline std::optional<Loop> optimize_dag(const Loop& src, std::string& reason) {
     out.buffers = src.buffers;
     out.output = src.output;
     out.reassociate_fp = src.reassociate_fp;
+    out.byte_output = src.byte_output;
 
     auto emit_unique = [&](Node n) -> Value {
         if (commutative(n.op) && n.a > n.b) {
@@ -147,7 +155,7 @@ inline std::optional<Loop> optimize_dag(const Loop& src, std::string& reason) {
     for (std::size_t i = 0; i < src.nodes.size(); ++i) {
         if (!live[i]) continue;
         const auto& n = src.nodes[i];
-        if (n.op == Op::load || n.op == Op::constant || n.op == Op::index) {
+        if (n.op == Op::load || n.op == Op::constant || n.op == Op::uniform || n.op == Op::index) {
             Node c = n;
             if (c.op == Op::constant && !floating(out.element)) {
                 c.bits = mask_bits(out.element, c.bits);
@@ -308,6 +316,7 @@ inline std::optional<Loop> optimize_dag(const Loop& src, std::string& reason) {
     pruned.buffers = out.buffers;
     pruned.output = out.output;
     pruned.reassociate_fp = out.reassociate_fp;
+    pruned.byte_output = out.byte_output;
     std::vector<Value> compact(out.nodes.size(), 0);
     for (std::size_t i = 0; i < out.nodes.size(); ++i) {
         if (!final_live[i]) continue;
@@ -353,7 +362,11 @@ inline std::optional<Plan> plan(const Loop& raw_loop, unsigned registers, std::s
     for (std::size_t i = 0; i < loop.nodes.size(); ++i) {
         const auto& n = loop.nodes[i];
         Step s{n, 0, 0, 0, static_cast<Value>(i)};
-        if (n.op == Op::constant && const_alloc < const_limit) {
+        if (n.op == Op::uniform && const_alloc == const_limit) {
+            reason = "uniform register budget exceeded";
+            return std::nullopt;
+        }
+        if ((n.op == Op::constant || n.op == Op::uniform) && const_alloc < const_limit) {
             assigned[i] = s.dst = const_alloc++;
             p.constants.push_back(s);
             p.steps.push_back(s);
@@ -651,7 +664,7 @@ class Kernel {
                 if (pinned_ptrs) {
                     load_vector_reg(map_reg(s.dst), buf_regs[buf], disp);
                 } else {
-                    e.mov_load(R::R11, R::R10, static_cast<std::int32_t>(buf * 8));
+                    e.mov_load(R::R11, R::RCX, static_cast<std::int32_t>(buf * 8));
                     e.add(R::R11, R::R8);
                     load_vector_reg(map_reg(s.dst), R::R11, 0);
                 }
@@ -659,7 +672,7 @@ class Kernel {
                 if (s.dst < 8) {
                     broadcast_constant(map_reg(s.dst), n.bits);
                 }
-            } else if (n.op == Op::index) {
+            } else if (n.op == Op::uniform || n.op == Op::index) {
             } else if (n.op == Op::shl_imm) {
                 vector_shl_imm(e, loop.element, width, map_reg(s.dst), map_reg(s.lhs), static_cast<std::uint8_t>(n.bits));
             } else {
@@ -668,10 +681,13 @@ class Kernel {
         }
         unsigned root_r = map_reg(p.root_reg);
         if (loop.result == Result::map) {
-            if (pinned_ptrs) {
+            if (loop.byte_output) {
+                if (width == Width::avx512) e.vpmovdb_store(buf_regs[loop.output], disp, static_cast<std::uint8_t>(root_r));
+                else e.store_packed_dwords_as_bytes(buf_regs[loop.output], disp, static_cast<std::uint8_t>(root_r), width == Width::avx2);
+            } else if (pinned_ptrs) {
                 store_vector_reg(root_r, buf_regs[loop.output], disp, nt);
             } else {
-                e.mov_load(R::R11, R::R10, static_cast<std::int32_t>(loop.output * 8));
+                e.mov_load(R::R11, R::RCX, static_cast<std::int32_t>(loop.output * 8));
                 e.add(R::R11, R::R8);
                 store_vector_reg(root_r, R::R11, 0, false);
             }
@@ -693,6 +709,9 @@ class Kernel {
                 std::int32_t disp = pinned_ptrs ? static_cast<std::int32_t>(u * vector_bytes) : 0;
                 vector_step_stream(dual_bank ? (u % 2) : 0, disp, 4 + u % 2, nt);
                 if (!pinned_ptrs) e.add_imm(R::R8, vector_bytes);
+                if (p.uses_index && !dual_bank) {
+                    vector_binary(e, size == 4 ? Element::i32 : Element::i64, width, Op::add, 14, 14, 15);
+                }
             }
             if (pinned_ptrs) {
                 for (auto b : p.active_buffers) e.add_imm(buf_regs[b], static_cast<std::int32_t>(unroll * vector_bytes));
@@ -701,11 +720,8 @@ class Kernel {
                 if (dual_bank) {
                     vector_binary(e, size == 4 ? Element::i32 : Element::i64, width, Op::add, 14, 14, 15);
                     vector_binary(e, size == 4 ? Element::i32 : Element::i64, width, Op::add, 13, 13, 15);
-                } else {
-                    vector_binary(e, size == 4 ? Element::i32 : Element::i64, width, Op::add, 14, 14, 15);
-                    e.add_imm(R::RBX, lanes);
                 }
-                if (dual_bank) e.add_imm(R::RBX, lanes * unroll);
+                e.add_imm(R::RBX, lanes * unroll);
             }
             e.sub_imm(R::RDX, lanes * unroll);
             e.cmp_imm(R::RDX, lanes * unroll);
@@ -749,13 +765,15 @@ class Kernel {
                     if (size == 4) memory32(e, false, R::RAX, buf_regs[buf]);
                     else e.mov_load(R::RAX, buf_regs[buf]);
                 } else {
-                    e.mov_load(R::R11, R::R10, static_cast<std::int32_t>(buf * 8));
+                    e.mov_load(R::R11, R::RCX, static_cast<std::int32_t>(buf * 8));
                     e.add(R::R11, R::R8);
                     if (size == 4) memory32(e, false, R::RAX, R::R11);
                     else e.mov_load(R::RAX, R::R11);
                 }
             } else if (n.op == Op::constant) {
                 e.mov_imm64(R::RAX, n.bits);
+            } else if (n.op == Op::uniform) {
+                e.mov_load(R::RAX, R::RCX, static_cast<std::int32_t>(n.bits * 8));
             } else if (n.op == Op::index) {
                 e.mov(R::RAX, R::RBX);
             } else if (n.op == Op::shl_imm) {
@@ -770,11 +788,13 @@ class Kernel {
         }
         e.mov_load(R::RAX, R::RSP, static_cast<std::int32_t>(loop.root * 8));
         if (loop.result == Result::map) {
-            if (pinned_ptrs) {
+            if (loop.byte_output) {
+                e.mov8_store(buf_regs[loop.output], 0, R::RAX);
+            } else if (pinned_ptrs) {
                 if (size == 4) memory32(e, true, R::RAX, buf_regs[loop.output]);
                 else e.mov_store(buf_regs[loop.output], 0, R::RAX);
             } else {
-                e.mov_load(R::R11, R::R10, static_cast<std::int32_t>(loop.output * 8));
+                e.mov_load(R::R11, R::RCX, static_cast<std::int32_t>(loop.output * 8));
                 e.add(R::R11, R::R8);
                 if (size == 4) memory32(e, true, R::RAX, R::R11);
                 else e.mov_store(R::R11, 0, R::RAX);
@@ -785,7 +805,7 @@ class Kernel {
             e.mov(R::R9, R::RAX);
         }
         if (pinned_ptrs) {
-            for (auto b : p.active_buffers) e.add_imm(buf_regs[b], static_cast<std::int32_t>(size));
+            for (auto b : p.active_buffers) e.add_imm(buf_regs[b], loop.byte_output ? 1 : static_cast<std::int32_t>(size));
         } else {
             e.add_imm(R::R8, size);
         }
@@ -796,7 +816,8 @@ class Kernel {
 public:
     Kernel(E& emitter, const Loop& l, const Plan& plan, Width w)
         : e(emitter), loop(l), p(plan), width(w), size(bytes(l.element)),
-          lanes((w == Width::avx512 ? 64 : w == Width::avx2 ? 32 : 16) / size), vector_bytes(lanes * size),
+          lanes((w == Width::avx512 ? 64 : w == Width::avx2 ? 32 : 16) / size),
+          vector_bytes(lanes * (l.byte_output ? 1 : size)),
           frame(static_cast<std::int32_t>((l.nodes.size() * 8 + 192 + 15) & ~std::size_t(15))) {
         if (p.active_buffers.size() <= kPinRegs.size()) {
             pinned_ptrs = true;
@@ -819,12 +840,15 @@ public:
             for (auto b : p.active_buffers) {
                 e.mov_load(buf_regs[b], R::RCX, static_cast<std::int32_t>(b * 8));
             }
-        } else {
-            e.mov(R::R10, R::RCX);
         }
 
         e.test(R::RDX, R::RDX);
         auto empty = e.jcc_rel32(E::CC_E);
+        std::size_t null_output = 0;
+        if (loop.byte_output) {
+            e.test(buf_regs[loop.output], buf_regs[loop.output]);
+            null_output = e.jcc_rel32(E::CC_E);
+        }
 
         std::vector<std::size_t> fallback;
         if (loop.result == Result::map && !p.inputs.empty()) {
@@ -855,14 +879,19 @@ public:
             vector_binary(e, Element::i32, width, Op::bit_xor, 5, 5, 5);
         }
         for (const auto& c : p.constants) {
-            broadcast_constant(c.dst, c.node.bits);
+            if (c.node.op == Op::uniform) {
+                e.mov_load(R::RAX, R::RCX, static_cast<std::int32_t>(c.node.bits * 8));
+                broadcast_rax(c.dst);
+            } else {
+                broadcast_constant(c.dst, c.node.bits);
+            }
         }
 
         const bool dual_bank = (loop.result == Result::map && p.peak <= 3 && unroll >= 2);
         const unsigned eff_unroll = dual_bank ? 2 : unroll;
 
         bool dst_in_inputs = std::find(p.inputs.begin(), p.inputs.end(), loop.output) != p.inputs.end();
-        bool can_nt = pinned_ptrs && loop.result == Result::map && !dst_in_inputs;
+        bool can_nt = pinned_ptrs && loop.result == Result::map && !dst_in_inputs && !loop.byte_output;
         std::size_t after_vector_done = 0;
 
         if (can_nt) {
@@ -891,7 +920,9 @@ public:
             e.patch_jump(use_normal_align);
         }
 
-        emit_vector_loop(eff_unroll, dual_bank, false);
+        if (!loop.byte_output || width != Width::sse2 ||
+            std::ranges::none_of(loop.nodes, [](const auto& n) { return n.op == Op::mul; }))
+            emit_vector_loop(eff_unroll, dual_bank, false);
 
         if (can_nt) {
             e.patch_jump(after_vector_done);
@@ -914,6 +945,7 @@ public:
         auto tail = e.buffer().pos();
         scalar_body(); e.test(R::RDX, R::RDX); e.jcc_rel32_to(E::CC_NE, tail);
         e.patch_jump(no_tail); e.patch_jump(empty);
+        if (loop.byte_output) e.patch_jump(null_output);
         e.mov(R::RAX, R::R9);
         if (size == 4) {
             e.buffer().emit8(0x89); e.buffer().emit8(0xc0);

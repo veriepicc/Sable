@@ -1,0 +1,374 @@
+import app_clock
+import app_mapped
+import mem
+import strbuf
+
+fn octet(data: ptr, i: int, limit: int) -> int {
+    if i >= limit { return 0 }
+    return mem_read_i8(data + i) & 255
+}
+
+fn aggregate(data: ptr, lo: int, limit: int, groups: ptr) -> int {
+    var i = lo
+    var rejected = 0
+    while i < limit {
+        var account = 0
+        var quantity = 0
+        var price = 0
+        var field = 0
+        var good = true
+        while field < 3 && good {
+            var value = 0
+            var digits = 0
+            let negative = field == 1 && octet(data, i, limit) == 45
+            if negative { i = i + 1 }
+            var byte_value = octet(data, i, limit)
+            while byte_value >= 48 && byte_value <= 57 && digits < 7 {
+                value = value * 10 + byte_value - 48
+                digits = digits + 1
+                i = i + 1
+                byte_value = octet(data, i, limit)
+            }
+            if digits == 0 { good = false }
+            if field == 0 {
+                account = value
+                if account >= 65536 { good = false }
+            } else {
+                if field == 1 {
+                    if negative { quantity = 0 - value } else { quantity = value }
+                    if value > 10000 { good = false }
+                } else {
+                    price = value
+                    if price > 1000000 { good = false }
+                }
+            }
+            if field < 2 {
+                if byte_value == 44 { i = i + 1 } else { good = false }
+            }
+            field = field + 1
+        }
+        var ending = octet(data, i, limit)
+        if ending == 13 && octet(data, i + 1, limit) == 10 {
+            i = i + 1
+            ending = 10
+        }
+        if ending != 10 && ending != 0 { good = false }
+        if good {
+            let slot = groups + account * 24
+            mem_write(slot, mem_read(slot) + 1)
+            mem_write(slot + 8, mem_read(slot + 8) + quantity)
+            mem_write(slot + 16, mem_read(slot + 16) + quantity * price)
+        } else {
+            rejected = rejected + 1
+            while ending != 10 && ending != 0 {
+                i = i + 1
+                ending = octet(data, i, limit)
+            }
+        }
+        if ending == 10 { i = i + 1 }
+    }
+    return rejected
+}
+
+fn aggregate_words(data: ptr, lo: int, limit: int, groups: ptr, find: FindByte) -> int {
+    var i = lo
+    var rejected = 0
+    while i + 26 <= limit {
+        var good = false
+        loop {
+            // find all separators before converting the fields
+            let account_word = mem_read(data + i) as ulong
+            let account_bad = ((account_word + 0x4646464646464646) | (account_word - 0x3030303030303030) | account_word) & (0x8080808080808080 as ulong)
+            let account_bits = trailing_zeros(account_bad | (0x8000000000000000 as ulong))
+            let account_digits = account_bits >> 3
+            if account_digits == 0 { break }
+            i = i + account_digits
+            if mem_read_i8(data + i) != 44 { break }
+            i = i + 1
+            let negative = mem_read_i8(data + i) == 45
+            i = i + (negative as int)
+            let quantity_word = mem_read(data + i) as ulong
+            let quantity_bad = ((quantity_word + 0x4646464646464646) | (quantity_word - 0x3030303030303030) | quantity_word) & (0x8080808080808080 as ulong)
+            let quantity_bits = trailing_zeros(quantity_bad | (0x8000000000000000 as ulong))
+            let quantity_digits = quantity_bits >> 3
+            if quantity_digits == 0 { break }
+            i = i + quantity_digits
+            if mem_read_i8(data + i) != 44 { break }
+            i = i + 1
+            let price_word = mem_read(data + i) as ulong
+            let price_bad = ((price_word + 0x4646464646464646) | (price_word - 0x3030303030303030) | price_word) & (0x8080808080808080 as ulong)
+            let price_bits = trailing_zeros(price_bad | (0x8000000000000000 as ulong))
+            let price_digits = price_bits >> 3
+            if price_digits == 0 { break }
+            i = i + price_digits
+            var ending = mem_read_i8(data + i)
+            if ending == 13 && mem_read_i8(data + i + 1) == 10 {
+                i = i + 1
+                ending = 10
+            }
+            if ending != 10 { break }
+            // first bad bit is 8 * digits + 7
+            var account_decimal = (account_word & 0x0f0f0f0f0f0f0f0f) << (71 - account_bits)
+            var quantity_decimal = (quantity_word & 0x0f0f0f0f0f0f0f0f) << (71 - quantity_bits)
+            var price_decimal = (price_word & 0x0f0f0f0f0f0f0f0f) << (71 - price_bits)
+            account_decimal = ((account_decimal * 0x0a01) >> 8) & 0x00ff00ff00ff00ff
+            quantity_decimal = ((quantity_decimal * 0x0a01) >> 8) & 0x00ff00ff00ff00ff
+            price_decimal = ((price_decimal * 0x0a01) >> 8) & 0x00ff00ff00ff00ff
+            account_decimal = ((account_decimal * 0x00640001) >> 16) & 0x0000ffff0000ffff
+            quantity_decimal = ((quantity_decimal * 0x00640001) >> 16) & 0x0000ffff0000ffff
+            price_decimal = ((price_decimal * 0x00640001) >> 16) & 0x0000ffff0000ffff
+            let account = ((account_decimal * 0x0000271000000001) >> 32) as int
+            let qty = ((quantity_decimal * 0x0000271000000001) >> 32) as int
+            let price = ((price_decimal * 0x0000271000000001) >> 32) as int
+            if account >= 65536 || qty > 10000 || price > 1000000 { break }
+            var quantity = qty
+            if negative { quantity = 0 - qty }
+            let slot = groups + account * 24
+            mem_write(slot, mem_read(slot) + 1)
+            mem_write(slot + 8, mem_read(slot + 8) + quantity)
+            mem_write(slot + 16, mem_read(slot + 16) + quantity * price)
+            good = true
+            break
+        }
+        if good {
+            i = i + 1
+        } else {
+            rejected = rejected + 1
+            let newline = find(data + i, 10, limit - i)
+            if newline == 0 { return rejected }
+            i = (newline as int) - (data as int) + 1
+        }
+    }
+    return rejected + aggregate(data, i, limit, groups)
+}
+
+fn row_boundary(data: ptr, size: int, at: int, find: FindByte) -> int {
+    if at <= 0 { return 0 }
+    let newline = find(data + at - 1, 10, size - at + 1)
+    if newline == 0 { return size }
+    return (newline as int) - (data as int) + 1
+}
+
+fn input_limit(data: ptr, lo: int, hi: int, find: FindByte) -> int {
+    if hi <= lo { return hi }
+    let nul = find(data + lo, 0, hi - lo)
+    if nul == 0 { return hi }
+    return (nul as int) - (data as int)
+}
+
+fn merge_block(tables: ptr, groups: ptr, parts: int, block: int) {
+    var j = block * 4096
+    let limit = j + 4096
+    while j < limit {
+        let offset = j * 8
+        var total = 0
+        var part = 0
+        while part < parts {
+            total = total + mem_read(tables + part * 1572928 + offset)
+            part = part + 1
+        }
+        mem_write(groups + offset, total)
+        j = j + 1
+    }
+}
+
+constant ParseWorkers: int = 8
+constant ParseChunks: int = 64
+
+view AggregateWork {
+    data: ptr @ 0
+    size: int @ 8
+    tables: ptr @ 16
+    rejected: *int @ 24
+    next_chunk: ptr @ 32
+    find: ptr @ 40
+    result: ptr @ 48
+}
+
+fn merge_part(context: ptr, part: int) -> int {
+    let work = context as AggregateWork
+    let blocks_per_worker = 48 / ParseWorkers
+    for block in range(part * blocks_per_worker, (part + 1) * blocks_per_worker) {
+        merge_block(work.tables, work.result, ParseWorkers, block)
+    }
+    return 0
+}
+
+fn aggregate_part(context: ptr, part: int) -> int {
+    let work = context as AggregateWork
+    let data = work.data
+    let size = work.size
+    let find = work.find as FindByte
+    let table = work.tables + part * 1572928
+    memset(table, 0, 1572864)
+    let cursor = work.next_chunk
+    let chunk_size = size / ParseChunks
+    var errors = 0
+    var truncated = false
+    loop {
+        let chunk = atomic_add(cursor, 1)
+        if chunk >= ParseChunks { break }
+        let lo = row_boundary(data, size, chunk_size * chunk, find)
+        var hi = size
+        if chunk + 1 < ParseChunks {
+            hi = row_boundary(data, size, chunk_size * (chunk + 1), find)
+        }
+        let limit = input_limit(data, lo, hi, find)
+        if limit < hi {
+            truncated = true
+            break
+        }
+        errors = errors + aggregate_words(data, lo, hi, table, find)
+    }
+    let rejected = work.rejected
+    rejected[part * 2] = errors
+    rejected[part * 2 + 1] = truncated
+    return 0
+}
+
+fn aggregate_all(data: ptr, size: int, groups: ptr, find: FindByte) -> int {
+    if size < 4194304 { return aggregate_words(data, 0, input_limit(data, 0, size, find), groups, find) }
+    let tables = malloc(ParseWorkers * 1572928)
+    if tables == 0 { return aggregate(data, 0, input_limit(data, 0, size, find), groups) }
+    defer free(tables)
+    let rejected = malloc(ParseWorkers * 16) as *int
+    if rejected == 0 { return aggregate(data, 0, input_limit(data, 0, size, find), groups) }
+    defer free(rejected)
+    let work = malloc(56) as AggregateWork
+    if work == 0 { return aggregate(data, 0, input_limit(data, 0, size, find), groups) }
+    defer free(work)
+    work.data = data
+    work.size = size
+    work.tables = tables
+    work.rejected = rejected
+    var next_chunk = 0
+    work.next_chunk = (&next_chunk) as ptr
+    work.find = find as ptr
+    work.result = groups
+    parallel for part in range(0, ParseWorkers) { aggregate_part(work as ptr, part) }
+    var errors = 0
+    for part in range(0, ParseWorkers) {
+        if rejected[part * 2 + 1] != 0 {
+            // a worker table can contain chunks from both sides of the cutoff
+            return aggregate_words(data, 0, input_limit(data, 0, size, find), groups, find)
+        }
+        errors = errors + rejected[part * 2]
+    }
+    parallel for part in range(0, ParseWorkers) { merge_part(work as ptr, part) }
+    return errors
+}
+
+fn report_rows(report: StrBuf, groups: *int, lo: int, hi: int) -> bool {
+    var account = lo
+    while account < hi {
+        let slot = account * 3
+        if groups[slot] != 0 {
+            if report.len + 96 > report.cap && !strbuf_reserve(report, report.len + 96) { return false }
+            if !strbuf_append_int(report, account) { return false }
+            mem_write_i8(report.data + report.len, 44)
+            report.len = report.len + 1
+            if !strbuf_append_int(report, groups[slot]) { return false }
+            mem_write_i8(report.data + report.len, 44)
+            report.len = report.len + 1
+            if !strbuf_append_int(report, groups[slot + 1]) { return false }
+            mem_write_i8(report.data + report.len, 44)
+            report.len = report.len + 1
+            if !strbuf_append_int(report, groups[slot + 2]) { return false }
+            mem_write_i8(report.data + report.len, 10)
+            report.len = report.len + 1
+        }
+        account = account + 1
+    }
+    return true
+}
+
+view ReportWork {
+    pieces: *int @ 0
+    groups: *int @ 8
+}
+
+fn report_part(context: ptr, part: int) -> int {
+    let work = context as ReportWork
+    let pieces = work.pieces
+    let piece = strbuf_with_capacity(8192 * 34)
+    if piece == 0 {
+        pieces[part] = 0
+    } else {
+        if report_rows(piece, work.groups, part * 8192, (part + 1) * 8192) {
+            pieces[part] = piece as int
+        } else {
+            strbuf_free(piece)
+            pieces[part] = 0
+        }
+    }
+    return 0
+}
+
+fn write_report(kernel: ptr, groups: *int, rejected: int, size: int) -> bool {
+    let report = strbuf_new()
+    if report == 0 { return false }
+    defer strbuf_free(report)
+    if !strbuf_append(report, "rejected,") || !strbuf_append_int(report, rejected) ||
+       !strbuf_append(report, "\naccount,records,quantity,revenue_cents\n") { return false }
+    if size >= 4194304 {
+        let pieces = malloc(8 * 8) as *int
+        if pieces == 0 { return false }
+        defer free(pieces)
+        let work = malloc(16) as ReportWork
+        if work == 0 { return false }
+        defer free(work)
+        work.pieces = pieces
+        work.groups = groups
+        parallel for part in range(0, 8) { report_part(work as ptr, part) }
+        defer {
+            for part in range(0, 8) { strbuf_free(pieces[part] as StrBuf) }
+        }
+        var total = report.len
+        for part in range(0, 8) {
+            let piece = pieces[part] as StrBuf
+            if piece == 0 { return false }
+            total = total + piece.len
+        }
+        if !strbuf_reserve(report, total) { return false }
+        for part in range(0, 8) {
+            let piece = pieces[part] as StrBuf
+            memcpy(report.data + report.len, piece.data, piece.len)
+            report.len = report.len + piece.len
+        }
+    } else {
+        if !report_rows(report, groups, 0, 65536) { return false }
+    }
+    return app_write(kernel, "report.csv", report.data, report.len)
+}
+
+fn main() -> int {
+    let kernel = load_library("kernel32.dll")
+    let clock = get_proc(kernel, "QueryPerformanceCounter") as AppClock
+    let freq = get_proc(kernel, "QueryPerformanceFrequency") as AppClock
+    if clock == 0 || freq == 0 { return 1 }
+    let hz = app_ticks(freq)
+    let start_ticks = app_ticks(clock)
+    let unmap = get_proc(kernel, "UnmapViewOfFile") as MapClose
+    let crt = load_library("msvcrt.dll")
+    if crt == 0 { return 2 }
+    let find = get_proc(crt, "memchr") as FindByte
+    if unmap == 0 || find == 0 { return 2 }
+    let mapping = mem.make_zero(16) as MappedInput
+    if mapping == 0 { return 2 }
+    defer free(mapping)
+    if !app_map(kernel, "input.csv", mapping) { return 2 }
+    defer { if mapping.data != 0 { unmap(mapping.data) } }
+    let read_done = app_ticks(clock)
+    let groups = mem.make_zero(65536 * 3 * 8) as *int
+    if groups == 0 { return 3 }
+    defer free(groups)
+    let rejected = aggregate_all(mapping.data, mapping.len, groups as ptr, find)
+    let parse_done = app_ticks(clock)
+    if !write_report(kernel, groups, rejected, mapping.len) { return 4 }
+    let end_ticks = app_ticks(clock)
+    print_int(hz)
+    print_int(read_done - start_ticks)
+    print_int(parse_done - read_done)
+    print_int(end_ticks - parse_done)
+    return 0
+}

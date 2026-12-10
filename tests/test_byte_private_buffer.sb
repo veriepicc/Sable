@@ -1,0 +1,58 @@
+fn compact(seed: int) -> int {
+    let data = malloc(100003 * 8) as *int
+    parallel for i in range(0, 100003) { data[i] = ((seed + i * 19) ^ i) & 255 }
+    let sum = data[0] + data[1] + data[3] + data[7] + data[15] + data[16] +
+              data[31] + data[32] + data[99999] + data[100002]
+    free(data)
+    return sum
+}
+
+fn last(data: *int) -> int => data[100002]
+
+fn dense(seed: int) -> int {
+    let data = malloc(100003 * 8) as *int
+    parallel for i in range(0, 100003) { data[i] = ((seed + i * 19) ^ i) & 255 }
+    var sum = 0
+    for j in range(0, 100003) { sum = (sum * 31) ^ data[j] }
+    free(data)
+    return sum
+}
+
+fn scalar_storage(seed: int) -> int {
+    let data = malloc(100003 * 8) as *int
+    parallel for i in range(0, 100003) { data[i] = (seed / (i + 1)) & 255 }
+    var sum = 0
+    for j in range(0, 100003) { sum = (sum * 31) ^ data[j] }
+    free(data)
+    return sum
+}
+
+fn escaped(seed: int) -> int {
+    let data = malloc(100003 * 8) as *int
+    parallel for i in range(0, 100003) { data[i] = (seed + i) & 255 }
+    let result = last(data)
+    free(data)
+    return result
+}
+
+fn at(seed: int, i: int) -> int => ((seed + i * 19) ^ i) & 255
+
+fn main() -> int {
+    let seed = -81985529216486895
+    let expected = at(seed, 0) + at(seed, 1) + at(seed, 3) + at(seed, 7) + at(seed, 15) +
+                   at(seed, 16) + at(seed, 31) + at(seed, 32) + at(seed, 99999) + at(seed, 100002)
+    if compact(seed) != expected { return 1 }
+    if compact(seed + 13) == expected { return 2 }
+    if escaped(seed) != ((seed + 100002) & 255) { return 3 }
+    var dense_expected = 0
+    var div_expected = 0
+    var i = 0
+    while i < 100003 {
+        dense_expected = (dense_expected * 31) ^ at(seed, i)
+        div_expected = (div_expected * 31) ^ ((seed / (i + 1)) & 255)
+        i = i + 1
+    }
+    if dense(seed) != dense_expected { return 4 }
+    if scalar_storage(seed) != div_expected { return 5 }
+    return 0
+}

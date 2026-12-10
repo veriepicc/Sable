@@ -254,6 +254,18 @@ public:
         buf_.emit32(static_cast<std::uint32_t>(imm));
     }
 
+    void mov_constant(Reg dst, std::int64_t imm) {
+        if (static_cast<std::uint64_t>(imm) <= 0xffffffffULL) {
+            emit_rex(rex(false, Reg::RAX, dst));
+            buf_.emit8(0xB8 + (static_cast<std::uint8_t>(dst) & 7));
+            buf_.emit32(static_cast<std::uint32_t>(imm));
+        } else if (imm >= (std::numeric_limits<std::int32_t>::min)() && imm < 0) {
+            mov_imm32(dst, static_cast<std::int32_t>(imm));
+        } else {
+            mov_imm64(dst, static_cast<std::uint64_t>(imm));
+        }
+    }
+
     void mov(Reg dst, Reg src) {
         if (dst == src) {
             peephole_eliminated_++;
@@ -279,9 +291,21 @@ public:
             peephole_eliminated_++;
             return;
         }
+        std::size_t load_start = buf_.pos();
+        bool track = (base == Reg::RBP && last_rbp_store_end_ == load_start && last_rbp_store_off_ == offset);
+        Reg store_reg = last_rbp_store_reg_;
+        last_rbp_store_end_ = static_cast<std::size_t>(-1);
         buf_.emit8(rex(true, dst, base));
         buf_.emit8(0x8B);
         emit_mem_operand(dst, base, offset);
+        if (track) {
+            rbp_store_load_pairs_.push_back(RbpStoreLoadPair{
+                .store_reg = store_reg,
+                .load_reg = dst,
+                .load_start = load_start,
+                .load_len = buf_.pos() - load_start,
+            });
+        }
     }
 
     void mov_store(Reg base, std::int32_t offset, Reg src) {
@@ -290,9 +314,94 @@ public:
         emit_mem_operand(src, base, offset);
         if (base == Reg::RBP) {
             last_rbp_store_ = LastRbpStore{buf_.pos(), offset, src};
+            last_rbp_store_end_ = buf_.pos();
+            last_rbp_store_off_ = offset;
+            last_rbp_store_reg_ = src;
         } else {
             last_rbp_store_.reset();
+            last_rbp_store_end_ = static_cast<std::size_t>(-1);
         }
+    }
+
+    void mov_load_scaled(Reg dst, Reg base, Reg index, std::uint8_t scale, std::int32_t disp = 0) {
+        assert((scale == 1 || scale == 2 || scale == 4 || scale == 8) &&
+               "mov_load_scaled scale must be 1, 2, 4, or 8");
+        assert((static_cast<std::uint8_t>(index) & 7) != 4 &&
+               "mov_load_scaled: RSP/R12 cannot be used as index");
+        buf_.emit8(rex_sib(true, dst, index, base));
+        buf_.emit8(0x8B);
+        emit_mem_operand_scaled_index_disp(dst, base, index, scale, disp);
+    }
+
+    void mov_store_scaled(Reg base, Reg index, std::uint8_t scale, Reg src, std::int32_t disp = 0) {
+        assert((scale == 1 || scale == 2 || scale == 4 || scale == 8) &&
+               "mov_store_scaled scale must be 1, 2, 4, or 8");
+        assert((static_cast<std::uint8_t>(index) & 7) != 4 &&
+               "mov_store_scaled: RSP/R12 cannot be used as index");
+        buf_.emit8(rex_sib(true, src, index, base));
+        buf_.emit8(0x89);
+        emit_mem_operand_scaled_index_disp(src, base, index, scale, disp);
+    }
+
+    void movzx_byte_mem(Reg dst, Reg base, std::int32_t offset = 0) {
+        emit_rex(rex(false, dst, base));
+        buf_.emit8(0x0F);
+        buf_.emit8(0xB6);
+        emit_mem_operand(dst, base, offset);
+    }
+
+    void movzx_word_mem(Reg dst, Reg base, std::int32_t offset = 0) {
+        emit_rex(rex(false, dst, base));
+        buf_.emit8(0x0F);
+        buf_.emit8(0xB7);
+        emit_mem_operand(dst, base, offset);
+    }
+
+    void mov32_load(Reg dst, Reg base, std::int32_t offset = 0) {
+        emit_rex(rex(false, dst, base));
+        buf_.emit8(0x8B);
+        emit_mem_operand(dst, base, offset);
+    }
+
+    void movsx_byte_mem(Reg dst, Reg base, std::int32_t offset = 0) {
+        buf_.emit8(rex(true, dst, base));
+        buf_.emit8(0x0F);
+        buf_.emit8(0xBE);
+        emit_mem_operand(dst, base, offset);
+    }
+
+    void movsx_word_mem(Reg dst, Reg base, std::int32_t offset = 0) {
+        buf_.emit8(rex(true, dst, base));
+        buf_.emit8(0x0F);
+        buf_.emit8(0xBF);
+        emit_mem_operand(dst, base, offset);
+    }
+
+    void movsxd_mem(Reg dst, Reg base, std::int32_t offset = 0) {
+        buf_.emit8(rex(true, dst, base));
+        buf_.emit8(0x63);
+        emit_mem_operand(dst, base, offset);
+    }
+
+    void mov8_store(Reg base, std::int32_t offset, Reg src) {
+        if (static_cast<std::uint8_t>(src) >= 4 || static_cast<std::uint8_t>(base) >= 8) {
+            buf_.emit8(rex(false, src, base));
+        }
+        buf_.emit8(0x88);
+        emit_mem_operand(src, base, offset);
+    }
+
+    void mov16_store(Reg base, std::int32_t offset, Reg src) {
+        buf_.emit8(0x66);
+        emit_rex(rex(false, src, base));
+        buf_.emit8(0x89);
+        emit_mem_operand(src, base, offset);
+    }
+
+    void mov32_store(Reg base, std::int32_t offset, Reg src) {
+        emit_rex(rex(false, src, base));
+        buf_.emit8(0x89);
+        emit_mem_operand(src, base, offset);
     }
 
     void lea(Reg dst, Reg base, std::int32_t offset) {
@@ -442,6 +551,12 @@ public:
     // REX placeholder note: Reg::RAX is used as a placeholder register argument
     // in rex() calls where only the REX prefix bits (W/B/X/R) are needed.
     // It does not represent the actual RAX register in these contexts.
+
+    void mul_wide_unsigned(Reg src) {
+        buf_.emit8(rex(true, Reg::RAX, src));
+        buf_.emit8(0xF7);
+        buf_.emit8(modrm(0b11, Reg(4), src));
+    }
 
     void div(Reg src) {
         buf_.emit8(rex(true, Reg::RAX, src));
@@ -638,18 +753,24 @@ public:
             return;
         }
         
+        // licm: the constant already lives in a callee-saved reg for this loop
+        if (auto licm = loop_const_regs_.find(imm); licm != loop_const_regs_.end()) {
+            if (dst != src) mov(dst, src);
+            imul(dst, licm->second);
+            return;
+        }
         // fallback to standard imul. the 64-bit constant needs a temp register and
         // it must never be one of the operands: with dst==R11 the mov_imm64 wiped
         // the live value and salt*K compiled as K*K (hft checksum regression).
         if (dst != src) mov(dst, src);
         if (dst != Reg::R11) {
-            mov_imm64(Reg::R11, static_cast<std::uint64_t>(imm));
+            mov_constant(Reg::R11, imm);
             imul(dst, Reg::R11);
         } else {
             // dst IS the R11 scratch: round-trip R10 through the stack so any
             // registerized R10 value survives
             push(Reg::R10);
-            mov_imm64(Reg::R10, static_cast<std::uint64_t>(imm));
+            mov_constant(Reg::R10, imm);
             imul(dst, Reg::R10);
             pop(Reg::R10);
         }
@@ -708,14 +829,19 @@ public:
             return;
         }
         
+        // licm: constant already parked in a callee-saved reg for this loop
+        if (auto licm = loop_const_regs_.find(imm); licm != loop_const_regs_.end()) {
+            add(dst, licm->second);
+            return;
+        }
         // large immediate → load to temp reg and add (never clobber dst: with
         // dst==R11 the load turned x + BIG into BIG + BIG)
         if (dst != Reg::R11) {
-            mov_imm64(Reg::R11, static_cast<std::uint64_t>(imm));
+            mov_constant(Reg::R11, imm);
             add(dst, Reg::R11);
         } else {
             push(Reg::R10);
-            mov_imm64(Reg::R10, static_cast<std::uint64_t>(imm));
+            mov_constant(Reg::R10, imm);
             add(dst, Reg::R10);
             pop(Reg::R10);
         }
@@ -735,6 +861,11 @@ public:
             return;
         }
         
+        // licm: constant already parked in a callee-saved reg for this loop
+        if (auto licm = loop_const_regs_.find(imm); licm != loop_const_regs_.end()) {
+            mov(dst, licm->second);
+            return;
+        }
         // fits in u32 → 5-byte mov r32, imm32 (zero-extends to 64-bit)
         if (imm > 0 && static_cast<std::uint64_t>(imm) <= 0xFFFFFFFFULL) {
             mov_u32(dst, static_cast<std::uint32_t>(imm));
@@ -746,9 +877,7 @@ public:
             mov_imm32(dst, static_cast<std::int32_t>(imm));
             return;
         }
-        
-        // full 64-bit immediate
-        mov_imm64(dst, static_cast<std::uint64_t>(imm));
+        mov_constant(dst, imm);
     }
 
     // COMPARISON
@@ -836,11 +965,11 @@ public:
         // trivially equal, so round-trip R10 when left is already the scratch.
         if (left == Reg::R11) {
             push(Reg::R10);
-            mov_imm64(Reg::R10, static_cast<std::uint64_t>(imm));
+            mov_constant(Reg::R10, imm);
             cmp(left, Reg::R10);
             pop(Reg::R10);
         } else {
-            mov_imm64(Reg::R11, static_cast<std::uint64_t>(imm));
+            mov_constant(Reg::R11, imm);
             cmp(left, Reg::R11);
         }
     }
@@ -909,9 +1038,31 @@ public:
         note_jump_target(target);
     }
 
+    struct RbpStoreLoadPair {
+        Reg store_reg;
+        Reg load_reg;
+        std::size_t load_start;
+        std::size_t load_len;
+    };
+
+    void truncate(std::size_t size) {
+        buf_.truncate(size);
+        last_rbp_store_end_ = static_cast<std::size_t>(-1);
+        if (last_rbp_store_ && last_rbp_store_->end_pos > size) last_rbp_store_.reset();
+        while (!rbp_store_load_pairs_.empty() && rbp_store_load_pairs_.back().load_start >= size) {
+            rbp_store_load_pairs_.pop_back();
+        }
+    }
+
+    [[nodiscard]] const std::vector<RbpStoreLoadPair>& rbp_store_load_pairs() const {
+        return rbp_store_load_pairs_;
+    }
+
     // record that control flow can land on `offset`. the peephole pass must never
     // delete or rewrite an instruction reachable by a branch, so it consults this.
-    void note_jump_target(std::size_t offset) {
+    void set_loop_const_regs(std::unordered_map<std::int64_t, Reg> m) { loop_const_regs_ = std::move(m); }
+    [[nodiscard]] const std::unordered_map<std::int64_t, Reg>& loop_const_regs() const { return loop_const_regs_; }
+        void note_jump_target(std::size_t offset) {
         jump_targets_.insert(offset);
         if (last_rbp_store_ && last_rbp_store_->end_pos == offset) {
             last_rbp_store_.reset();
@@ -1227,7 +1378,7 @@ public:
     // vmovq xmm, r64 - move 64 bits from GP to XMM
     void vmovq_from_gpr(XmmReg dst, Reg src) {
         buf_.emit8(0x66);
-        emit_rex(rex(false, Reg(static_cast<std::uint8_t>(dst)), src));
+        emit_rex(rex(true, Reg(static_cast<std::uint8_t>(dst)), src));
         buf_.emit8(0x0F);
         buf_.emit8(0x6E);
         buf_.emit8(modrm(0b11, Reg(static_cast<std::uint8_t>(dst)), src));
@@ -1645,6 +1796,46 @@ public:
         emit_evex(0x01, 0x02, false, zmm_src, 0, static_cast<std::uint8_t>(base));
         buf_.emit8(0x7F);
         emit_mem_operand_evex(Reg(zmm_src & 7), base, offset);
+    }
+
+    void vpmovdb_store(Reg base, std::int32_t offset, std::uint8_t src) {
+        emit_evex(0x02, 0x02, false, src, 0, static_cast<std::uint8_t>(base));
+        buf_.emit8(0x31);
+        emit_mem_operand_evex(Reg(src & 7), base, offset, 16);
+    }
+
+    void store_packed_dwords_as_bytes(Reg base, std::int32_t offset, std::uint8_t src, bool avx2) {
+        constexpr std::uint8_t tmp = 7;
+        if (avx2) {
+            emit_vex3(0x03, 0x01, false, src, 0, tmp);
+            buf_.emit8(0x39);
+            buf_.emit8(modrm(3, Reg(src), Reg(tmp)));
+            buf_.emit8(1);
+            emit_vex3(0x01, 0x01, false, tmp, src, tmp, false);
+            buf_.emit8(0x6B);
+            buf_.emit8(modrm(3, Reg(tmp), Reg(tmp)));
+            emit_vex3(0x01, 0x01, false, tmp, tmp, tmp, false);
+            buf_.emit8(0x67);
+            buf_.emit8(modrm(3, Reg(tmp), Reg(tmp)));
+            emit_vex3(0x01, 0x01, false, tmp, 0, static_cast<std::uint8_t>(base), false);
+            buf_.emit8(0xD6);
+        } else {
+            const auto op = [&](std::uint8_t opcode, std::uint8_t rhs) {
+                buf_.emit8(0x66);
+                emit_rex(rex(false, Reg(tmp), Reg(rhs)));
+                buf_.emit8(0x0F);
+                buf_.emit8(opcode);
+                buf_.emit8(modrm(3, Reg(tmp), Reg(rhs)));
+            };
+            op(0x6F, src);
+            op(0x6B, tmp);
+            op(0x67, tmp);
+            buf_.emit8(0x66);
+            emit_rex(rex(false, Reg(tmp), base));
+            buf_.emit8(0x0F);
+            buf_.emit8(0x7E);
+        }
+        emit_mem_operand(Reg(tmp), base, offset);
     }
 
     // vmovntdq [base+offset], zmm - non-temporal streaming store (bypasses cache pollution)
@@ -2677,15 +2868,15 @@ buf_.emit8(0x6F);
     }
 
     // EVEX 512-bit memory operand: disp8 is compressed (scaled by 64 bytes)
-    void emit_mem_operand_evex(Reg reg_field, Reg base, std::int32_t offset) {
+    void emit_mem_operand_evex(Reg reg_field, Reg base, std::int32_t offset, std::int32_t tuple = 64) {
         std::uint8_t base_low = static_cast<std::uint8_t>(base) & 7;
         if (offset == 0 && base_low != 5) {
             buf_.emit8(modrm(0b00, reg_field, base));
             if (base_low == 4) buf_.emit8(0x24);
-        } else if ((offset % 64) == 0 && (offset / 64) >= -128 && (offset / 64) <= 127) {
+        } else if ((offset % tuple) == 0 && (offset / tuple) >= -128 && (offset / tuple) <= 127) {
             buf_.emit8(modrm(0b01, reg_field, base));
             if (base_low == 4) buf_.emit8(0x24);
-            buf_.emit8(static_cast<std::uint8_t>(offset / 64));
+            buf_.emit8(static_cast<std::uint8_t>(offset / tuple));
         } else {
             buf_.emit8(modrm(0b10, reg_field, base));
             if (base_low == 4) buf_.emit8(0x24);
@@ -2693,23 +2884,38 @@ buf_.emit8(0x6F);
         }
     }
 
-    // memory operand with scaled index for gather/scatter
-    void emit_mem_operand_scaled_index(Reg reg_field, Reg base, Reg index, std::uint8_t scale) {
+    // memory operand with scaled index and optional displacement
+    void emit_mem_operand_scaled_index_disp(Reg reg_field, Reg base, Reg index, std::uint8_t scale, std::int32_t disp) {
         assert((scale == 1 || scale == 2 || scale == 4 || scale == 8) &&
-               "gather/scatter scale must be 1, 2, 4, or 8");
+               "scaled index scale must be 1, 2, 4, or 8");
         assert((static_cast<std::uint8_t>(index) & 7) != 4 &&
                "scaled index: RSP/R12 cannot be used as index");
         std::uint8_t scale_bits = 0;
         if (scale == 2) scale_bits = 1;
         else if (scale == 4) scale_bits = 2;
         else if (scale == 8) scale_bits = 3;
-        // mod=00 with sib base 101 means disp32 and no base, so rbp/r13 needs disp8=0
+        std::uint8_t sib = static_cast<std::uint8_t>(
+            (scale_bits << 6) |
+            ((static_cast<std::uint8_t>(index) & 7) << 3) |
+            (static_cast<std::uint8_t>(base) & 7));
         bool rbp_base = (static_cast<std::uint8_t>(base) & 7) == 5;
-        buf_.emit8(modrm(rbp_base ? 0b01 : 0b00, reg_field, Reg(4)));  // modrm points to SIB
-        buf_.emit8((scale_bits << 6) |
-                   ((static_cast<std::uint8_t>(index) & 7) << 3) |
-                   (static_cast<std::uint8_t>(base) & 7));
-        if (rbp_base) buf_.emit8(0x00);
+        if (disp == 0 && !rbp_base) {
+            buf_.emit8(modrm(0b00, reg_field, Reg(4)));
+            buf_.emit8(sib);
+        } else if (disp >= -128 && disp <= 127) {
+            buf_.emit8(modrm(0b01, reg_field, Reg(4)));
+            buf_.emit8(sib);
+            buf_.emit8(static_cast<std::uint8_t>(disp));
+        } else {
+            buf_.emit8(modrm(0b10, reg_field, Reg(4)));
+            buf_.emit8(sib);
+            buf_.emit32(static_cast<std::uint32_t>(disp));
+        }
+    }
+
+    // memory operand with scaled index for gather/scatter
+    void emit_mem_operand_scaled_index(Reg reg_field, Reg base, Reg index, std::uint8_t scale) {
+        emit_mem_operand_scaled_index_disp(reg_field, base, index, scale, 0);
     }
 
 private:
@@ -2721,10 +2927,17 @@ private:
     };
     std::optional<LastRbpStore> last_rbp_store_;
     int peephole_eliminated_ = 0;
+    // loop-invariant big constants preloaded into callee-saved regs by codegen
+    std::unordered_map<std::int64_t, Reg> loop_const_regs_;
     // byte offsets that a branch can jump to; the peephole never rewrites these
     std::unordered_set<std::size_t> jump_targets_;
     // exact byte offsets of emitted 3-byte `mov r64, r64` instructions
     std::vector<std::size_t> mov_r64_sites_;
+    // adjacent [rbp+off] store->load tracking for dead reload elimination
+    std::size_t last_rbp_store_end_ = static_cast<std::size_t>(-1);
+    std::int32_t last_rbp_store_off_ = 0;
+    Reg last_rbp_store_reg_ = Reg::RAX;
+    std::vector<RbpStoreLoadPair> rbp_store_load_pairs_;
 };
 
 // EXECUTABLE MEMORY (Windows)

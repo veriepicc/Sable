@@ -1,0 +1,23 @@
+fn first() -> int {
+    let b = malloc(100003 * 8) as *int
+    parallel for i in range(0, 100003) { b[i] = (i * 13 + 19) ^ (i & 31) }
+    let a = b[0]
+    let z = b[100002]
+    let m = b[1] + b[2] + b[3] + b[4] + b[5] + b[6] + b[7]
+    free(b)
+    if a != 19 || z != 1300047 { return 1 }
+    if m != 493 { return 2 }
+    return 0
+}
+
+fn last(p: *int) -> int => p[100002]
+
+fn main() -> int {
+    if first() != 0 { return 1 }
+    let b = malloc(100003 * 8) as *int
+    parallel for i in range(0, 100003) { b[i] = i * 19 + 7 }
+    let v = last(b)
+    free(b)
+    if v != 1900045 { return 2 }
+    return 0
+}

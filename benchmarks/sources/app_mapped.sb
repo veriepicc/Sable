@@ -1,0 +1,47 @@
+using MapOpen = fn(str, int, int, ptr, int, int, ptr) -> ptr
+using MapSize = fn(ptr, ptr) -> int
+using MapCreate = fn(ptr, ptr, int, int, int, ptr) -> ptr
+using MapView = fn(ptr, int, int, int, int) -> ptr
+using MapClose = fn(ptr) -> int
+using FindByte = fn(ptr, int, int) -> ptr
+using MapWrite = fn(ptr, ptr, int, ptr, ptr) -> int
+
+view MappedInput {
+    data: ptr @ 0
+    len: int @ 8
+}
+
+fn app_write(kernel: ptr, path: str, data: ptr, len: int) -> bool {
+    let open_file = get_proc(kernel, "CreateFileA") as MapOpen
+    let write_data = get_proc(kernel, "WriteFile") as MapWrite
+    let close_file = get_proc(kernel, "CloseHandle") as MapClose
+    if open_file == 0 || write_data == 0 || close_file == 0 { return false }
+    let file = open_file(path, 0x40000000, 0, 0 as ptr, 2, 0x80, 0 as ptr)
+    if file == (-1 as ptr) { return false }
+    defer close_file(file)
+    var wrote = 0
+    return write_data(file, data, len, (&wrote) as ptr, 0 as ptr) != 0 && wrote == len
+}
+fn app_map(kernel: ptr, path: str, out: MappedInput) -> bool {
+    let open_file = get_proc(kernel, "CreateFileA") as MapOpen
+    let get_size = get_proc(kernel, "GetFileSizeEx") as MapSize
+    let create_map = get_proc(kernel, "CreateFileMappingA") as MapCreate
+    let map_view = get_proc(kernel, "MapViewOfFile") as MapView
+    let close_file = get_proc(kernel, "CloseHandle") as MapClose
+    if open_file == 0 || get_size == 0 || create_map == 0 || map_view == 0 || close_file == 0 {
+        return false
+    }
+    let file = open_file(path, 0x80000000, 1, 0 as ptr, 3, 0x80, 0 as ptr)
+    if file == (-1 as ptr) { return false }
+    defer close_file(file)
+    var len = 0
+    if get_size(file, (&len) as ptr) == 0 { return false }
+    out.len = len
+    out.data = 0 as ptr
+    if len == 0 { return true }
+    let map = create_map(file, 0 as ptr, 2, 0, 0, 0 as ptr)
+    if map == 0 { return false }
+    defer close_file(map)
+    out.data = map_view(map, 4, 0, 0, 0)
+    return out.data != 0
+}

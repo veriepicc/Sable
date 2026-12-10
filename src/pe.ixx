@@ -218,6 +218,7 @@ constexpr const char* iat_functions[] = {
 };
 
 constexpr std::size_t iat_func_count = sizeof(iat_functions) / sizeof(iat_functions[0]);
+constexpr std::size_t process_heap_slot = 0x310;
 
 // shared runtime table indices and fixup types live in sable.types
 using sable::iat_slot;
@@ -325,6 +326,8 @@ public:
     // repl state flags: 16 bytes
     static constexpr std::size_t REPL_STATE_OFFSET_IN_DATA = REPL_BUFFER_OFFSET_IN_DATA + REPL_BUFFER_SIZE;
     static constexpr std::size_t REPL_STATE_SIZE = 16;
+    static_assert(process_heap_slot >= REPL_STATE_OFFSET_IN_DATA + REPL_STATE_SIZE);
+    static_assert(process_heap_slot >= (iat_func_count + 1) * 8);
     static constexpr std::size_t FREEZE_LATCH_OFFSET_IN_REPL_STATE = 2;
     static constexpr std::size_t REPL_DATA_TOTAL = BP_TABLE_SIZE + REPL_BUFFER_SIZE + REPL_STATE_SIZE;
 
@@ -379,6 +382,10 @@ public:
             user_code[fixup.patch_site + 3] = static_cast<std::uint8_t>((disp >> 24) & 0xFF);
         }
         
+        const bool cache_process_heap = output_is_exe(cfg.output_kind) &&
+            std::ranges::any_of(cfg.iat_fixups, [](const auto& fixup) {
+                return fixup.iat_offset == process_heap_slot;
+            });
         auto imports = build_imports(rdata_rva, data_rva);
 
         // repoint codegen slot references into the .data tail (after iat,
@@ -420,13 +427,15 @@ public:
             cfg.healing_mode,
             layout,
             cfg.output_kind,
-            has_debug
+            has_debug,
+            cache_process_heap
         );
         
         std::size_t text_file_sz = align_up(text.size(), kFileAlign);
         std::size_t rdata_file_sz = align_up(imports.rdata.size(), kFileAlign);
         // iat lives at the start of .data now, globals come after, then debug data if needed
         std::size_t data_raw_size = imports.iat_data.size() + 0x100 + layout.data_extra + slots_bytes;
+        if (cache_process_heap) data_raw_size = std::max(data_raw_size, process_heap_slot + 8);
         std::size_t data_file_sz = align_up(data_raw_size, kFileAlign);
         std::size_t src_file_sz = align_up(src_size, kFileAlign);
         // line map: 8 bytes per entry (4 bytes offset + 4 bytes line)
@@ -1029,7 +1038,8 @@ private:
         ast::HealingMode healing_mode = ast::HealingMode::Off,
         const Layout& layout = compute_layout(true),
         OutputKind output_kind = OutputKind::Dll,
-        bool emit_slot_report = false
+        bool emit_slot_report = false,
+        bool cache_process_heap = false
     ) {
         std::vector<std::uint8_t> code;
         
@@ -1051,6 +1061,14 @@ private:
             emit8(code, 0x48); emit8(code, 0x83); emit8(code, 0xEC); emit8(code, 0x20);  // sub rsp, 0x20
             if (healing_mode != ast::HealingMode::Off) {
                 emit_install_veh(code, text_rva, imports, crash_handler_off);
+            }
+            if (cache_process_heap) {
+                emit_call_iat(code, text_rva, data_rva + iat::GetProcessHeap);
+                emit8(code, 0x48); emit8(code, 0x89); emit8(code, 0x05);
+                emit32(code, static_cast<std::uint32_t>(checked_rel32(
+                    static_cast<std::int64_t>(data_rva + process_heap_slot) -
+                        static_cast<std::int64_t>(text_rva + code.size() + 4),
+                    "process heap slot store")));
             }
             
             // call main

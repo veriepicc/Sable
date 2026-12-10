@@ -1,0 +1,43 @@
+function int main() {
+    let n = 8197;
+    let mut a = malloc(n * 8) as *int;
+    let mut b = malloc(n * 8) as *int;
+    let mut c = malloc(n * 8) as *int;
+    let mut d = malloc(n * 8) as *int;
+    let mut out = malloc(n * 8) as *int;
+
+    let mut i = 3;
+    while (i < n) {
+        a[i] = i * 2;
+        b[i] = i * 3;
+        c[i] = i + 4;
+        d[i] = i + 5;
+        i = i + 1;
+    }
+
+    parallel for i in range(3, n) {
+        out[i] = a[i] + (b[i] + (c[i] + (d[i] + i)));
+    }
+    parallel for i in range(3, n) {
+        out[i] = out[i] + 4294967297;
+    }
+
+    let mut status = 0;
+    if (n != 8197) {
+        status = 1;
+    }
+    i = 3;
+    while (i < 8197) {
+        if (out[i] != i * 8 + 4294967306) {
+            status = 2;
+        }
+        i = i + 1;
+    }
+
+    free(a);
+    free(b);
+    free(c);
+    free(d);
+    free(out);
+    return status;
+}

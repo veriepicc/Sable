@@ -2817,6 +2817,31 @@ private:
     // TYPES
     // ========================================================================
 
+    [[nodiscard]] static std::optional<PrimitiveType> primitive_type_from_name(std::string_view name) {
+        if (name == "void") return PrimitiveType::Void;
+        if (name == "bool") return PrimitiveType::Bool;
+        if (name == "int" || name == "integer" || name == "long" || name == "isize" || name == "i64") {
+            return PrimitiveType::I64;
+        }
+        if (name == "short" || name == "i16") return PrimitiveType::I16;
+        if (name == "byte" || name == "sbyte" || name == "i8") return PrimitiveType::I8;
+        if (name == "i32") return PrimitiveType::I32;
+        if (name == "i128") return PrimitiveType::I128;
+        if (name == "uint" || name == "u32") return PrimitiveType::U32;
+        if (name == "ulong" || name == "usize" || name == "u64") return PrimitiveType::U64;
+        if (name == "ushort" || name == "u16") return PrimitiveType::U16;
+        if (name == "ubyte" || name == "u8") return PrimitiveType::U8;
+        if (name == "u128") return PrimitiveType::U128;
+        if (name == "float" || name == "f32") return PrimitiveType::F32;
+        if (name == "double" || name == "real" || name == "f64") return PrimitiveType::F64;
+        if (name == "str" || name == "string") return PrimitiveType::Str;
+        if (name == "char") return PrimitiveType::Char;
+        if (name == "ptr" || name == "addr" || name == "address" || name == "pointer") {
+            return PrimitiveType::Ptr;
+        }
+        return std::nullopt;
+    }
+
     std::optional<Type> parse_type() {
         if (match(TokenKind::Star)) {
             bool is_mut = match(TokenKind::Mut);
@@ -2928,9 +2953,13 @@ private:
             base = Type::make_primitive(pt);
         } else if (is_contextual_name_token(current(), true)) {
             Token name = advance();
-            Type t;
-            t.kind = std::string(name.text);
-            base = std::move(t);
+            if (auto pt = primitive_type_from_name(name.text)) {
+                base = Type::make_primitive(*pt);
+            } else {
+                Type t;
+                t.kind = std::string(name.text);
+                base = std::move(t);
+            }
         } else {
             error("expected type");
             return std::nullopt;

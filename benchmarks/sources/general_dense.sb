@@ -1,0 +1,53 @@
+import app_clock
+
+using FileOpen = fn(str, int, int, ptr, int, int, ptr) -> ptr
+using FileIO = fn(ptr, ptr, int, ptr, ptr) -> int
+using FileSize = fn(ptr, ptr) -> int
+using FileClose = fn(ptr) -> int
+
+fn main() -> int {
+    let kernel = load_library("kernel32.dll")
+    let clock = get_proc(kernel, "QueryPerformanceCounter") as AppClock
+    let freq = get_proc(kernel, "QueryPerformanceFrequency") as AppClock
+    let open_file = get_proc(kernel, "CreateFileA") as FileOpen
+    let read_data = get_proc(kernel, "ReadFile") as FileIO
+    let write_data = get_proc(kernel, "WriteFile") as FileIO
+    let file_size = get_proc(kernel, "GetFileSize") as FileSize
+    let close_file = get_proc(kernel, "CloseHandle") as FileClose
+    if clock == 0 || freq == 0 || open_file == 0 || read_data == 0 ||
+       write_data == 0 || file_size == 0 || close_file == 0 { return 1 }
+    let hz = app_ticks(freq)
+    let start_ticks = app_ticks(clock)
+    let file = open_file("input.bin", 0x80000000, 1, 0 as ptr, 3, 0x80, 0 as ptr)
+    if file == (-1 as ptr) { return 2 }
+    defer close_file(file)
+    let bytes = file_size(file, 0 as ptr)
+    if bytes <= 0 || bytes > 134217728 || (bytes & 7) != 0 { return 3 }
+    let input = malloc(bytes) as *int
+    if input == 0 { return 4 }
+    defer free(input)
+    var transferred = 0
+    if read_data(file, input as ptr, bytes, (&transferred) as ptr, 0 as ptr) == 0 ||
+       transferred != bytes { return 5 }
+    let read_done = app_ticks(clock)
+    let output = malloc(bytes) as *int
+    if output == 0 { return 6 }
+    defer free(output)
+    let count = bytes / 8
+    parallel for i in range(0, count) {
+        output[i] = (input[i] + i * 17) ^ 0x1e3779b97f4a7c15
+    }
+    let transform_done = app_ticks(clock)
+    let report = open_file("report.bin", 0x40000000, 0, 0 as ptr, 2, 0x80, 0 as ptr)
+    if report == (-1 as ptr) { return 7 }
+    transferred = 0
+    let written = write_data(report, output as ptr, bytes, (&transferred) as ptr, 0 as ptr)
+    close_file(report)
+    if written == 0 || transferred != bytes { return 8 }
+    let end_ticks = app_ticks(clock)
+    print_int(hz)
+    print_int(read_done - start_ticks)
+    print_int(transform_done - read_done)
+    print_int(end_ticks - transform_done)
+    return 0
+}

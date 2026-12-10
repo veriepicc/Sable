@@ -7000,6 +7000,111 @@ function void owned_block_reset(*OwnedBlock block, ptr value_ptr, int size, bool
     block.owned = take_ownership
 }
 )SBOWNER"},
+        {"packed", R"SBPACKED(import mem
+
+// fixed-length unsigned fields, 1..63 bits wide, stored without crossing words
+// the caller owns the handle from packed_new and releases it with packed_free
+view PackedBits {
+    data: ptr @ 0
+    len: int @ 8
+    bits: int @ 16
+}
+
+fn packed_new(count: int, bits: int) -> PackedBits {
+    if count < 0 || bits < 1 || bits > 63 { return 0 as PackedBits }
+    let lanes = 64 / bits
+    var words = count / lanes
+    if count % lanes != 0 { words = words + 1 }
+    if words > 1152921504606846972 { return 0 as PackedBits }
+    let handle = mem.make_zero(24 + words * 8) as PackedBits
+    if handle != 0 {
+        handle.data = (handle as ptr) + 24
+        handle.len = count
+        handle.bits = bits
+    }
+    return handle
+}
+
+fn packed_free(buffer: PackedBits) {
+    free(buffer as ptr)
+}
+
+fn packed_get(buffer: PackedBits, index: int) -> int {
+    if buffer == 0 || index < 0 || index >= buffer.len { return 0 }
+    let bits = buffer.bits
+    let lanes = 64 / bits
+    let data = buffer.data as *int
+    return (data[index / lanes] >> ((index % lanes) * bits)) & ((1 << bits) - 1)
+}
+
+// reject out-of-range values instead of truncating them
+fn packed_set(buffer: PackedBits, index: int, value: int) -> bool {
+    if buffer == 0 || index < 0 || index >= buffer.len { return false }
+    let bits = buffer.bits
+    let mask = (1 << bits) - 1
+    if value < 0 || value > mask { return false }
+    let lanes = 64 / bits
+    let word = index / lanes
+    let shift = (index % lanes) * bits
+    let data = buffer.data as *int
+    data[word] = (data[word] & ~(mask << shift)) | (value << shift)
+    return true
+}
+
+// dst[i] = ((src[i] + addend) mod 2^bits) xor mask, including in-place maps
+// only logical fields are part of the result; unused padding bits are unspecified
+fn packed_add_xor(dst: PackedBits, src: PackedBits, addend: int, mask: int) -> bool {
+    if dst == 0 || src == 0 || dst.bits != src.bits || dst.len != src.len { return false }
+    let bits = src.bits
+    let field_mask = (1 << bits) - 1
+    if addend < 0 || addend > field_mask || mask < 0 || mask > field_mask { return false }
+    let lanes = 64 / bits
+    let count = src.len
+    var words = count / lanes
+    if count % lanes != 0 { words = words + 1 }
+    let a = src.data as *int
+    let b = dst.data as *int
+    var high = 0
+    var delta = 0
+    var flip = 0
+    var shift = 0
+    while shift <= 64 - bits {
+        high = high | (1 << (shift + bits - 1))
+        delta = delta | (addend << shift)
+        flip = flip | (mask << shift)
+        shift = shift + bits
+    }
+    if addend == 0 {
+        if words < 4096 {
+            var i = 0
+            while i < words {
+                b[i] = a[i] ^ flip
+                i = i + 1
+            }
+        } else {
+            parallel for i in range(0, words) { b[i] = a[i] ^ flip }
+        }
+    } else {
+        // clear each high bit before adding, then restore its contribution with xor
+        let low = ~high
+        let lower_add = delta & low
+        let adjust = flip ^ (delta & high)
+        if words < 4096 {
+            var i = 0
+            while i < words {
+                let word = a[i]
+                b[i] = ((word & low) + lower_add) ^ (word & high) ^ adjust
+                i = i + 1
+            }
+        } else {
+            parallel for i in range(0, words) {
+                b[i] = ((a[i] & low) + lower_add) ^ (a[i] & high) ^ adjust
+            }
+        }
+    }
+    return true
+}
+)SBPACKED"},
         {"path", R"SBPATH(import mem
 import text
 
@@ -7780,35 +7885,34 @@ function bool strbuf_append_int(StrBuf buf, i64 value) {
         neg = true
         mag = (0 - value) as u64
     }
+    let pairs = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899" as ptr
     let base = buf.data
-    var pos = buf.len + 23
-    var digits = 0
-    while mag >= 4294967296 {
-        let quotient = mag / 10
-        mem_write_i8(base + pos, 48 + ((mag - quotient * 10) as int))
+    var pos = needed
+    while mag >= 100 {
+        let quotient = mag / 100
+        let pair = (mag - quotient * 100) as int
+        pos = pos - 2
+        mem_write_i16(base + pos, mem_read_i16(pairs + pair * 2))
         mag = quotient
-        pos = pos - 1
-        digits = digits + 1
     }
-    loop {
-        let quotient = (mag * 3435973837) >> 35
-        mem_write_i8(base + pos, 48 + ((mag - quotient * 10) as int))
-        mag = quotient
+    if mag >= 10 {
+        pos = pos - 2
+        mem_write_i16(base + pos, mem_read_i16(pairs + (mag as int) * 2))
+    } else {
         pos = pos - 1
-        digits = digits + 1
-        if mag == 0 { break }
+        mem_write_i8(base + pos, 48 + (mag as int))
     }
     if neg {
-        mem_write_i8(base + pos, 45)
         pos = pos - 1
-        digits = digits + 1
+        mem_write_i8(base + pos, 45)
     }
-    let dst = base + buf.len
-    let src = base + pos + 1
-    var k = 0
-    while k < digits {
-        mem_write_i8(dst + k, mem_read_i8(src + k))
-        k = k + 1
+    let digits = needed - pos
+    if digits <= 8 {
+        // the reserved scratch ends at needed, so load from inside it even for one digit
+        let tail = mem_read(base + needed - 8) as ulong
+        mem_write(base + buf.len, tail >> ((8 - digits) * 8))
+    } else {
+        mem.move(base + buf.len, base + pos, digits)
     }
     buf.len = buf.len + digits
     return true
@@ -7835,7 +7939,8 @@ function bool strbuf_append_repeat(StrBuf buf, int byte_value, int count) {
 // extra byte for the terminator, so do not hold a view across an append.
 function str strbuf_view(StrBuf buf) {
     if buf == 0 || buf.data == 0 {
-        return "" as str
+        return "" as st)SBSTRBUF"
+            R"SBSTRBUF(r
     }
     return strbuf_terminate_view(buf)
 }
@@ -7844,8 +7949,7 @@ function str strbuf_view(StrBuf buf) {
 // str. the terminator lives in the capacity (reserve guarantees room for one extra
 // byte beyond what has been appended).
 function str strbuf_terminate_view(StrBuf buf) {
-    if b)SBSTRBUF"
-            R"SBSTRBUF(uf == 0 || buf.data == 0 {
+    if buf == 0 || buf.data == 0 {
         return "" as str
     }
     if !strbuf_reserve(buf, buf.len + 1) {
