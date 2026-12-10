@@ -66,6 +66,8 @@ MODULES = [
     ("parser", "src/parser.ixx"),
     ("x64", "src/x64.ixx"),
     ("pe", "src/pe.ixx"),
+    ("elf", "src/elf.ixx"),
+    ("uefi", "src/uefi.ixx"),
     ("vectorize", "src/vectorize.ixx"),
     ("stdlib", "src/stdlib.ixx"),
     ("codegen", "src/codegen.ixx"),

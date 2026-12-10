@@ -84,6 +84,11 @@ struct GenerateConfig {
     std::vector<LineMapEntry> line_map;
     ast::HealingMode healing_mode = ast::HealingMode::Off;
     bool writable_text = false;
+    // disp32 sites in `code` referencing the global/pfor slots; repointed
+    // into this image's data segment so .text stays PF_R|PF_X only
+    std::vector<std::size_t> global_slot_fixups;
+    std::vector<std::size_t> pfor_pool_slot_fixups;
+    std::vector<std::size_t> pfor_lock_slot_fixups;
 };
 
 class ElfImageGenerator {
@@ -106,7 +111,6 @@ public:
 
     static constexpr std::size_t CRASH_HANDLER_SIZE_DEBUG = 0x1000;
     static constexpr std::size_t CRASH_HANDLER_SIZE_RELEASE = 0x10;
-    static constexpr std::size_t RT_SHIMS_SIZE = 0xAA0;
 
     // .data layout:
     // [0x000..0x0ff] 32 x 8-byte function pointers (linux runtime shims)
@@ -117,6 +121,11 @@ public:
     static constexpr std::size_t HEAP_STATE_OFFSET = 0x100;
     static constexpr std::size_t CRASH_STATE_OFFSET = 0x1A0;
     static constexpr std::size_t DATA_BASE_SIZE = 0x1B0;
+    // codegen slots relocated here from the code stream (8 bytes each)
+    static constexpr std::size_t GLOBAL_SLOT_OFFSET = DATA_BASE_SIZE;
+    static constexpr std::size_t PFOR_POOL_SLOT_OFFSET = GLOBAL_SLOT_OFFSET + 8;
+    static constexpr std::size_t PFOR_LOCK_SLOT_OFFSET = PFOR_POOL_SLOT_OFFSET + 8;
+    static constexpr std::size_t DATA_SLOTS_END = PFOR_LOCK_SLOT_OFFSET + 8;
 
     struct Layout {
         std::size_t crash_handler_size;
@@ -129,7 +138,14 @@ public:
         Layout layout{};
         layout.crash_handler_size = debug_mode ? CRASH_HANDLER_SIZE_DEBUG : CRASH_HANDLER_SIZE_RELEASE;
         layout.rt_shims_offset = align_up(CRASH_HANDLER_OFFSET + layout.crash_handler_size, 16);
-        layout.rt_shims_size = RT_SHIMS_SIZE;
+        // the sizing pass uses placeholder addresses in fixed-width relocations
+        static const std::size_t shims_size = [] {
+            std::vector<std::uint8_t> code;
+            std::array<std::uint64_t, iat_idx::Count> addresses{};
+            ElfImageGenerator{}.build_runtime_shims(code, 0x10000, addresses);
+            return code.size();
+        }();
+        layout.rt_shims_size = shims_size;
         layout.startup_code_size = align_up(layout.rt_shims_offset + layout.rt_shims_size, 16);
         return layout;
     }
@@ -172,6 +188,28 @@ public:
             user_code[fixup.patch_site + 3] = static_cast<std::uint8_t>((disp >> 24) & 0xFF);
         }
 
+        // repoint codegen slot references (globals base, pfor pool/lock) into
+        // .data; the in-stream slot bytes remain as dead padding behind their
+        // jmp-over, so the text segment below never needs PF_W
+        auto patch_slot_sites = [&](const std::vector<std::size_t>& sites, std::size_t data_offset, const char* label) {
+            const std::uint64_t target_rva = data_rva + data_offset;
+            for (std::size_t site : sites) {
+                if (site + 4 > user_code.size()) {
+                    throw std::logic_error(std::format("{} patch site extends past generated user code", label));
+                }
+                const std::size_t code_rva = TEXT_RVA + user_code_offset + site + 4;
+                const std::int32_t disp = checked_rel32(
+                    static_cast<std::int64_t>(target_rva) - static_cast<std::int64_t>(code_rva), label);
+                user_code[site + 0] = static_cast<std::uint8_t>(disp & 0xFF);
+                user_code[site + 1] = static_cast<std::uint8_t>((disp >> 8) & 0xFF);
+                user_code[site + 2] = static_cast<std::uint8_t>((disp >> 16) & 0xFF);
+                user_code[site + 3] = static_cast<std::uint8_t>((disp >> 24) & 0xFF);
+            }
+        };
+        patch_slot_sites(cfg.global_slot_fixups, GLOBAL_SLOT_OFFSET, "ELF global slot fixup");
+        patch_slot_sites(cfg.pfor_pool_slot_fixups, PFOR_POOL_SLOT_OFFSET, "ELF pfor pool slot fixup");
+        patch_slot_sites(cfg.pfor_lock_slot_fixups, PFOR_LOCK_SLOT_OFFSET, "ELF pfor lock slot fixup");
+
         // build .text (entry + print + print_hex + crash handler + linux runtime shims + user_code)
         std::array<std::uint64_t, iat_idx::Count> shim_addrs{};
         auto text = build_code(
@@ -189,8 +227,12 @@ public:
             throw std::overflow_error("ELF .text exceeded planned offset");
         }
 
-        // build .data (32 x 8-byte shim pointer table + zeroed runtime state)
-        std::vector<std::uint8_t> data(DATA_BASE_SIZE, 0);
+        // build .data (32 x 8-byte shim pointer table + zeroed runtime state + relocated slots)
+        std::size_t data_size = DATA_BASE_SIZE;
+        if (!cfg.global_slot_fixups.empty()) data_size = std::max(data_size, GLOBAL_SLOT_OFFSET + 8);
+        if (!cfg.pfor_pool_slot_fixups.empty()) data_size = std::max(data_size, PFOR_POOL_SLOT_OFFSET + 8);
+        if (!cfg.pfor_lock_slot_fixups.empty()) data_size = std::max(data_size, PFOR_LOCK_SLOT_OFFSET + 8);
+        std::vector<std::uint8_t> data(data_size, 0);
         for (std::size_t i = 0; i < iat_idx::Count; ++i) {
             std::uint64_t addr = shim_addrs[i];
             std::memcpy(data.data() + i * 8, &addr, 8);
@@ -207,7 +249,7 @@ public:
         {
             Elf64_Phdr ph{};
             ph.p_type = PT_LOAD;
-            ph.p_flags = PF_R | PF_X | (cfg.writable_text ? PF_W : 0);
+            ph.p_flags = PF_R | PF_X;
             ph.p_offset = 0;
             ph.p_vaddr = IMAGE_BASE;
             ph.p_paddr = IMAGE_BASE;
@@ -1687,7 +1729,9 @@ private:
             emit8(code, 0x0F); emit8(code, 0x84); std::size_t jz_null = code.size(); emit32(code, 0);
 
             struct CompatEntry { const char* name; std::uint64_t target; };
-            std::array<CompatEntry, 14> compat_entries{{
+            std::array<CompatEntry, 16> compat_entries{{
+                {"GetStdHandle",          fn_getstd},
+                {"ReadFile",              fn_read_file},
                 {"GetTickCount",          fn_tick},
                 {"GetTickCount64",        fn_tick},
                 {"GetCurrentThreadId",    fn_get_tid},
@@ -1855,8 +1899,8 @@ private:
         // linux syscall runtime shims
         std::size_t shims_start = code.size();
         build_runtime_shims(code, data_rva, shim_addrs);
-        if (code.size() - shims_start > layout.rt_shims_size) {
-            fail_slot_overflow("ELF runtime shims", code.size() - shims_start, layout.rt_shims_size);
+        if (code.size() - shims_start != layout.rt_shims_size) {
+            throw std::logic_error("ELF runtime shim size changed between layout and final emission");
         }
         while (code.size() < user_code_offset) emit8(code, 0xCC);
 

@@ -237,6 +237,11 @@ struct GenerateConfig {
     ast::HealingMode healing_mode = ast::HealingMode::Off;
     OutputKind output_kind = OutputKind::Dll;
     bool writable_text = false;
+    // disp32 sites in `code` referencing codegen slots; repointed into
+    // .data so .text never needs MEM_WRITE
+    std::vector<std::size_t> global_slot_fixups;
+    std::vector<std::size_t> pfor_pool_slot_fixups;
+    std::vector<std::size_t> pfor_lock_slot_fixups;
 };
 
 class PeImageGenerator {
@@ -375,6 +380,33 @@ public:
         }
         
         auto imports = build_imports(rdata_rva, data_rva);
+
+        // repoint codegen slot references into the .data tail (after iat,
+        // the fixed 0x100 zero area, and debug extras); the in-stream slot
+        // bytes stay as dead padding so .text needs no MEM_WRITE
+        const std::size_t slots_base = imports.iat_data.size() + 0x100 + layout.data_extra;
+        const std::size_t slots_bytes =
+            (!cfg.global_slot_fixups.empty() || !cfg.pfor_pool_slot_fixups.empty() ||
+             !cfg.pfor_lock_slot_fixups.empty()) ? 24 : 0;
+        auto patch_slot_sites = [&](const std::vector<std::size_t>& sites, std::size_t off, const char* label) {
+            const std::size_t target_rva = data_rva + slots_base + off;
+            for (std::size_t site : sites) {
+                if (site + 4 > user_code.size()) {
+                    throw std::logic_error(std::format("{} patch site extends past generated user code", label));
+                }
+                const std::size_t code_rva = text_rva + user_code_offset + site + 4;
+                const std::int32_t disp = checked_rel32(
+                    static_cast<std::int64_t>(target_rva) - static_cast<std::int64_t>(code_rva), label);
+                user_code[site + 0] = static_cast<std::uint8_t>(disp & 0xFF);
+                user_code[site + 1] = static_cast<std::uint8_t>((disp >> 8) & 0xFF);
+                user_code[site + 2] = static_cast<std::uint8_t>((disp >> 16) & 0xFF);
+                user_code[site + 3] = static_cast<std::uint8_t>((disp >> 24) & 0xFF);
+            }
+        };
+        patch_slot_sites(cfg.global_slot_fixups, 0, "PE global slot fixup");
+        patch_slot_sites(cfg.pfor_pool_slot_fixups, 8, "PE pfor pool slot fixup");
+        patch_slot_sites(cfg.pfor_lock_slot_fixups, 16, "PE pfor lock slot fixup");
+
         auto text = build_code(
             user_code,
             cfg.main_offset,
@@ -394,7 +426,7 @@ public:
         std::size_t text_file_sz = align_up(text.size(), kFileAlign);
         std::size_t rdata_file_sz = align_up(imports.rdata.size(), kFileAlign);
         // iat lives at the start of .data now, globals come after, then debug data if needed
-        std::size_t data_raw_size = imports.iat_data.size() + 0x100 + layout.data_extra;
+        std::size_t data_raw_size = imports.iat_data.size() + 0x100 + layout.data_extra + slots_bytes;
         std::size_t data_file_sz = align_up(data_raw_size, kFileAlign);
         std::size_t src_file_sz = align_up(src_size, kFileAlign);
         // line map: 8 bytes per entry (4 bytes offset + 4 bytes line)
@@ -489,7 +521,6 @@ public:
         text_sh.SizeOfRawData = static_cast<DWORD>(text_file_sz);
         text_sh.PointerToRawData = static_cast<DWORD>(kHeaderSize);
         text_sh.Characteristics = IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ;
-        if (cfg.writable_text) text_sh.Characteristics |= IMAGE_SCN_MEM_WRITE;
         append(dll, text_sh);
         
         IMAGE_SECTION_HEADER rdata_sh = {};

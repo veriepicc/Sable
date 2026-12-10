@@ -831,7 +831,12 @@ private:
             {"void", TokenKind::TypeVoid},
             {"bool", TokenKind::TypeBool},
             {"int", TokenKind::TypeInt},
+            {"long", TokenKind::TypeLong},
+            {"short", TokenKind::TypeShort},
+            {"byte", TokenKind::TypeByte},
             {"uint", TokenKind::TypeUint},
+            {"ushort", TokenKind::TypeUshort},
+            {"ubyte", TokenKind::TypeUbyte},
             {"str", TokenKind::TypeStr},
             {"ptr", TokenKind::TypePtr},
             {"addr", TokenKind::TypePtr},
@@ -849,10 +854,13 @@ private:
             {"u128", TokenKind::TypeU128},
             {"f32", TokenKind::TypeF32},
             {"f64", TokenKind::TypeF64},
+            {"float", TokenKind::TypeFloat},
+            {"double", TokenKind::TypeDouble},
             
             // Size types
             {"usize", TokenKind::TypeU64},
             {"isize", TokenKind::TypeI64},
+            {"ulong", TokenKind::TypeUlong},
         };
 
         if (auto it = types.find(text); it != types.end()) {

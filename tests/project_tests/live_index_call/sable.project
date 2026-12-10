@@ -1,0 +1,6 @@
+project LiveIndexCall {
+    entry: "app/main.sb"
+    output: "LiveIndexCall.exe"
+    mode: "exe"
+    include: ["modules"]
+}

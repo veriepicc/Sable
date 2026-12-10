@@ -1,0 +1,25 @@
+import lib as L
+
+fn check(values: *int, x: int) -> int {
+    let sq = L.index(x)
+    let first = values[sq]
+    if first == 0 { return sq + values[sq] }
+    else if (first & 1) == 0 {
+        let count = L.popcnt(first & x)
+        let second = values[sq]
+        return second + count + sq + values[sq]
+    }
+    return L.popcnt(x) + sq
+}
+
+fn main() -> int {
+    let values = malloc(32) as *int
+    values[0] = 1
+    values[1] = 2
+    values[2] = 8
+    values[3] = 4
+    let a = L.popcnt(255) + L.popcnt(15) + L.popcnt(7)
+    let result = check(values, 3) + a - 15
+    free(values)
+    return result
+}

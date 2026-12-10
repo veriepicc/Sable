@@ -78,9 +78,9 @@ constexpr bool output_is_freestanding(OutputKind kind) {
     return kind == OutputKind::Uefi || kind == OutputKind::Bios;
 }
 
-constexpr bool backend_enabled_windows = (SABLE_BACKEND_WINDOWS != 0);
-constexpr bool backend_enabled_linux   = (SABLE_BACKEND_LINUX != 0);
-constexpr bool backend_enabled_uefi    = (SABLE_BACKEND_UEFI != 0);
+inline constexpr bool backend_enabled_windows = (SABLE_BACKEND_WINDOWS != 0);
+inline constexpr bool backend_enabled_linux   = (SABLE_BACKEND_LINUX != 0);
+inline constexpr bool backend_enabled_uefi    = (SABLE_BACKEND_UEFI != 0);
 
 constexpr bool output_backend_enabled(OutputKind kind) {
     switch (kind) {

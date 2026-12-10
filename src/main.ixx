@@ -252,6 +252,9 @@ static GeneratedImage generate_native_image(
             .healing_mode = healing_mode,
             .output_kind = output_kind,
             .writable_text = result.needs_writable_text,
+            .global_slot_fixups = result.global_slot_fixups,
+            .pfor_pool_slot_fixups = result.pfor_pool_slot_fixups,
+            .pfor_lock_slot_fixups = result.pfor_lock_slot_fixups,
         });
         if (validate) {
             img.warnings = sable::pe::PeImageGenerator::validate_pe(img.bytes);
@@ -274,6 +277,9 @@ static GeneratedImage generate_native_image(
             .line_map = line_map,
             .healing_mode = healing_mode,
             .writable_text = result.needs_writable_text,
+            .global_slot_fixups = result.global_slot_fixups,
+            .pfor_pool_slot_fixups = result.pfor_pool_slot_fixups,
+            .pfor_lock_slot_fixups = result.pfor_lock_slot_fixups,
         });
         if (validate) {
             img.warnings = sable::elf::ElfImageGenerator::validate_elf(img.bytes);
@@ -294,6 +300,9 @@ static GeneratedImage generate_native_image(
             .main_offset = main_offset,
             .iat_fixups = result.iat_fixups,
             .writable_text = result.needs_writable_text,
+            .global_slot_fixups = result.global_slot_fixups,
+            .pfor_pool_slot_fixups = result.pfor_pool_slot_fixups,
+            .pfor_lock_slot_fixups = result.pfor_lock_slot_fixups,
         });
         if (validate) {
             img.warnings = sable::uefi::UefiImageGenerator::validate_uefi(img.bytes);

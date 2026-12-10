@@ -578,6 +578,12 @@ public:
         
         // iat fixups for pe generation
         std::vector<IatFixup> iat_fixups;
+
+        // rip-relative sites referencing code-stream slots; the ELF backend
+        // repoints these into its data segment (writes must not hit .text)
+        std::vector<std::size_t> global_slot_fixups;
+        std::vector<std::size_t> pfor_pool_slot_fixups;
+        std::vector<std::size_t> pfor_lock_slot_fixups;
         
         // instruction offset -> source line mapping
         std::vector<LineMapEntry> line_map;
@@ -800,6 +806,9 @@ public:
         if (output_is_native_image(output_kind)) {
             auto native_meta_start = now();
             result.iat_fixups = codegen.get_iat_fixups();
+            result.global_slot_fixups = codegen.global_slot_fixups();
+            result.pfor_pool_slot_fixups = codegen.pfor_pool_slot_fixups();
+            result.pfor_lock_slot_fixups = codegen.pfor_lock_slot_fixups();
             result.needs_writable_text = codegen.has_global_slot();
             if (opts.collect_timings) {
                 append_timing(result.timings, "compiler.collect_native_metadata", elapsed_ms(native_meta_start, now()));
@@ -858,6 +867,9 @@ public:
             .healing_mode = opts.healing_mode,
             .output_kind = OutputKind::Exe,
             .writable_text = result.needs_writable_text,
+            .global_slot_fixups = result.global_slot_fixups,
+            .pfor_pool_slot_fixups = result.pfor_pool_slot_fixups,
+            .pfor_lock_slot_fixups = result.pfor_lock_slot_fixups,
         });
 
         auto temp_dir = std::filesystem::temp_directory_path();
@@ -974,6 +986,9 @@ public:
             .line_map = opts.debug_info ? result.line_map : std::vector<LineMapEntry>{},
             .healing_mode = opts.healing_mode,
             .writable_text = result.needs_writable_text,
+            .global_slot_fixups = result.global_slot_fixups,
+            .pfor_pool_slot_fixups = result.pfor_pool_slot_fixups,
+            .pfor_lock_slot_fixups = result.pfor_lock_slot_fixups,
         });
 
         auto temp_dir = std::filesystem::temp_directory_path();

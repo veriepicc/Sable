@@ -487,6 +487,9 @@ public:
     
     bool has_iat_fixups() const { return !iat_fixups_.empty(); }
     bool has_global_slot() const { return has_global_slot_ || has_pfor_pool_slot_; }
+    const std::vector<std::size_t>& global_slot_fixups() const { return global_slot_fixups_; }
+    const std::vector<std::size_t>& pfor_pool_slot_fixups() const { return pfor_pool_slot_fixups_; }
+    const std::vector<std::size_t>& pfor_lock_slot_fixups() const { return pfor_lock_slot_fixups_; }
     
     // return fixups using the pe named struct
     std::vector<sable::IatFixup> get_iat_fixups() const {
@@ -1185,6 +1188,11 @@ private:
     std::size_t pfor_pool_worker_offset_ = 0;
     std::size_t pfor_pool_init_offset_ = 0;
     bool has_pfor_pool_slot_ = false;
+    // rip-relative disp32 sites referencing the slots above; the ELF backend
+    // repoints these into its data segment so .text never needs PF_W
+    std::vector<std::size_t> global_slot_fixups_;
+    std::vector<std::size_t> pfor_pool_slot_fixups_;
+    std::vector<std::size_t> pfor_lock_slot_fixups_;
 
     // builtin dispatch tables - lazily initialized on first generate_call
     using BuiltinHandler = std::function<bool(const ast::CallExpr&)>;
@@ -2006,6 +2014,7 @@ private:
     // emit lea <dst>, [rip+global_base_slot_] with immediate patching
     void emit_lea_rip_slot(x64::Reg dst) {
         std::size_t site = emit_lea_rip_disp32(dst);
+        global_slot_fixups_.push_back(site);
         patch_rel32(site, global_base_slot_);
     }
 
@@ -8567,10 +8576,8 @@ private:
                 bool registerizable_immutable_init =
                     !let.is_mut && let.init && can_registerize_immutable_let_init(*let.init);
                 auto last_use = find_last_ident_use_in_range(let.name, stmts, i + 1);
-                // the last statement can call before it reads the local
+                // inline eligibility does not guarantee call-free emission
                 bool lives_across_call =
-                    last_use && range_contains_non_inlined_call(stmts, i + 1, *last_use + 1);
-                bool lives_across_any_call =
                     last_use && range_contains_call(stmts, i + 1, *last_use + 1);
                 if (registerizable_immutable_init &&
                     !later_call_arg_uses &&
@@ -8578,8 +8585,7 @@ private:
                     !(inline_safe_call_init && !active_inline_safe_call_reg_lets.empty())) {
                     std::size_t remaining_uses = count_ident_uses_in_range(let.name, stmts, i + 1);
                     if (remaining_uses >= 2) {
-                        std::size_t min_free_regs = lives_across_any_call ? 4 : 2;
-                        if (available_scratch_reg_count({x64::Reg::R11}) > min_free_regs) {
+                        if (available_scratch_reg_count({x64::Reg::R11}) > 2) {
                             auto reg = pick_scratch_reg({x64::Reg::R11});
                             if (!reg) {
                                 continue;
@@ -14250,14 +14256,15 @@ emit_.vmovdqu32_zmm_load(*zmm, x64::Reg::R10);
             char buf[8] = {};
             if (x64::env_string("SABLE_FORCE_WIDTH", buf, sizeof(buf)) == 0) return 64;
             std::int64_t v = std::atoi(buf);
-            return v < 0 || v > 3 ? 64 : static_cast<std::uint64_t>(v);
+            return v < 0 || v > 2 ? 64 : static_cast<std::uint64_t>(v);
         }();
         for (int i = 0; i < 3; ++i) {
-            if (forced != 64 && forced != static_cast<std::uint64_t>(i)) {
+            if (i != 2 && forced != 64 && forced != static_cast<std::uint64_t>(i)) {
                 variants[i].supported = false;
             }
         }
         for (int i = 0; i < 3; ++i) {
+            if (!variants[i].supported) continue;
             // claim only the capabilities of the requested width, otherwise compile()
             // upgrades an sse2 request to avx2
             bool want512 = variants[i].width == vectorize::Width::avx512;
@@ -14275,8 +14282,7 @@ emit_.vmovdqu32_zmm_load(*zmm, x64::Reg::R10);
                 variants[i].supported = false;
             }
         }
-        // unforced runs need the sse2 floor; a forced width stands alone
-        if (forced < 0 && !variants[2].supported) return false;
+        if (!variants[2].supported) return false;
 
         std::vector<std::size_t> jumps_over;
         std::size_t kernel_begin[3] = {0, 0, 0};
@@ -14300,11 +14306,7 @@ emit_.vmovdqu32_zmm_load(*zmm, x64::Reg::R10);
             emit_.mov_load(x64::Reg::RCX, x64::Reg::RSP, 8);
             emit_.mov_load(x64::Reg::RDX, x64::Reg::RSP, 16);
         };
-        auto discard_args = [&]() {
-            emit_.add_imm(x64::Reg::RSP, 16);
-        };
-
-        std::size_t done_all = 0;
+        std::vector<std::size_t> done;
 
         if (variants[0].supported || variants[1].supported) {
             emit_.mov_imm32(x64::Reg::EAX, 1);
@@ -14349,7 +14351,7 @@ emit_.vmovdqu32_zmm_load(*zmm, x64::Reg::R10);
                 std::size_t call512 = emit_.buffer().pos();
                 emit_.buffer().emit8(0xE8);
                 emit_.buffer().emit32(static_cast<std::uint32_t>(emit_.buffer().rel32(call512 + 1, kernel_begin[0])));
-                done_all = emit_.jmp_rel32_placeholder();
+                done.push_back(emit_.jmp_rel32_placeholder());
 
                 emit_.patch_jump(no_opz);
                 emit_.patch_jump(no_avx512);
@@ -14359,7 +14361,7 @@ emit_.vmovdqu32_zmm_load(*zmm, x64::Reg::R10);
                 std::size_t call256 = emit_.buffer().pos();
                 emit_.buffer().emit8(0xE8);
                 emit_.buffer().emit32(static_cast<std::uint32_t>(emit_.buffer().rel32(call256 + 1, kernel_begin[1])));
-                if (!done_all) done_all = emit_.jmp_rel32_placeholder();
+                done.push_back(emit_.jmp_rel32_placeholder());
             }
             emit_.patch_jump(no_avx);
             emit_.patch_jump(no_xstate);
@@ -14371,12 +14373,11 @@ emit_.vmovdqu32_zmm_load(*zmm, x64::Reg::R10);
             std::size_t call128 = emit_.buffer().pos();
             emit_.buffer().emit8(0xE8);
             emit_.buffer().emit32(static_cast<std::uint32_t>(emit_.buffer().rel32(call128 + 1, kernel_begin[2])));
-            if (!done_all) done_all = emit_.jmp_rel32_placeholder();
         }
 
-        emit_.patch_jump(done_all);
-        discard_args();
+        for (auto jump : done) emit_.patch_jump(jump);
         emit_.pop(x64::Reg::RBX);
+        emit_.add_imm(x64::Reg::RSP, 16);
         emit_.ret();
         // code flowing around the blob (scalar loop exits etc) lands here
         for (auto j : jumps_over) emit_.patch_jump(j);
@@ -16095,6 +16096,11 @@ emit_.vmovdqu32_zmm_load(*zmm, x64::Reg::R10);
     }
 
     [[nodiscard]] bool generate_bound_ident_into(const ast::IdentExpr& ident, x64::Reg dst) {
+        // inline-only lets have no symbol; several fast paths land here directly
+        // and must expand the alias instead of reporting the name undefined
+        if (current_scope_ && current_scope_->lookup_inline(ident.name)) {
+            return generate_ident_into(ident, dst);
+        }
         Symbol* sym = current_scope_->lookup(ident.name);
         if (sym) {
             if (auto it = owned_locals_.find(sym); it != owned_locals_.end() && it->second == OwnedLocalState::Released) {
@@ -18015,7 +18021,7 @@ emit_.vmovdqu32_zmm_load(*zmm, x64::Reg::R10);
             if (binary_type_is_unsigned() && is_pow2) {
                 if (!generate_expr(*bin.lhs)) return false;
                 if (bin.op == Op::Div) {
-                    std::uint8_t sh = static_cast<std::uint8_t>(__builtin_ctzll(ud));
+                    std::uint8_t sh = static_cast<std::uint8_t>(std::countr_zero(ud));
                     emit_.shr_imm(x64::Reg::RAX, sh);
                 } else if (ud - 1 <= 0x7FFFFFFFULL) {
                     emit_.and_imm(x64::Reg::RAX, static_cast<std::int32_t>(ud - 1));
@@ -25815,12 +25821,14 @@ emit_.vmovdqu32_zmm_load(*zmm, x64::Reg::R10);
         emit_.sub_imm(x64::Reg::RSP, 104); // 16-byte aligned: 0..31 shadow, 32..47 args, 48..95 SYSTEM_INFO
 
         std::size_t lea_slot1 = emit_lea_rip_disp32(x64::Reg::R12);
+        pfor_pool_slot_fixups_.push_back(lea_slot1);
         patch_rel32(lea_slot1, pfor_pool_slot_);
         emit_.mov_load(x64::Reg::RAX, x64::Reg::R12, 0);
         emit_.test(x64::Reg::RAX, x64::Reg::RAX);
         std::size_t already_init = emit_.jcc_rel32(x64::Emitter::CC_NE);
 
         std::size_t lea_lock1 = emit_lea_rip_disp32(x64::Reg::RBX);
+        pfor_lock_slot_fixups_.push_back(lea_lock1);
         patch_rel32(lea_lock1, pfor_pool_lock_slot_);
         std::size_t spin_init = emit_.buffer().pos();
         emit_.xor_(x64::Reg::RAX, x64::Reg::RAX);
@@ -25911,6 +25919,7 @@ emit_.vmovdqu32_zmm_load(*zmm, x64::Reg::R10);
         emit_.patch_jump(single_core);
 
         std::size_t lea_slot2 = emit_lea_rip_disp32(x64::Reg::RCX);
+        pfor_pool_slot_fixups_.push_back(lea_slot2);
         patch_rel32(lea_slot2, pfor_pool_slot_);
         emit_.mov(x64::Reg::RAX, x64::Reg::R12);
         emit_.xchg_mem(x64::Reg::RCX, 0, x64::Reg::RAX);
@@ -25918,6 +25927,7 @@ emit_.vmovdqu32_zmm_load(*zmm, x64::Reg::R10);
 
         emit_.patch_jump(unlocked_ret);
         std::size_t lea_lock2 = emit_lea_rip_disp32(x64::Reg::RBX);
+        pfor_lock_slot_fixups_.push_back(lea_lock2);
         patch_rel32(lea_lock2, pfor_pool_lock_slot_);
         emit_.xor_(x64::Reg::RCX, x64::Reg::RCX);
         emit_.xchg_mem(x64::Reg::RBX, 0, x64::Reg::RCX);

@@ -196,6 +196,11 @@ struct GenerateConfig {
     std::vector<LineMapEntry> line_map;
     ast::HealingMode healing_mode = ast::HealingMode::Off;
     bool writable_text = false;
+    // disp32 sites in `code` referencing codegen slots; repointed into
+    // .data so .text never needs MEM_WRITE (bios ignores these)
+    std::vector<std::size_t> global_slot_fixups;
+    std::vector<std::size_t> pfor_pool_slot_fixups;
+    std::vector<std::size_t> pfor_lock_slot_fixups;
 };
 
 // shared low-level emitter helpers for uefi & bios freestanding backends
@@ -335,6 +340,10 @@ public:
     // [0x108] efi_system_table* systemtable
     static constexpr std::size_t DATA_IMAGE_HANDLE_OFF = 0x100;
     static constexpr std::size_t DATA_SYSTEM_TABLE_OFF = 0x108;
+    // codegen slots relocated here from the code stream (8 bytes each)
+    static constexpr std::size_t DATA_GLOBAL_SLOT_OFF = 0x110;
+    static constexpr std::size_t DATA_PFOR_POOL_SLOT_OFF = DATA_GLOBAL_SLOT_OFF + 8;
+    static constexpr std::size_t DATA_PFOR_LOCK_SLOT_OFF = DATA_PFOR_POOL_SLOT_OFF + 8;
     static constexpr std::size_t DATA_RAW_SIZE = 0x200;
 
     struct Layout {
@@ -374,6 +383,27 @@ public:
             user_code[fixup.patch_site + 2] = static_cast<std::uint8_t>((disp >> 16) & 0xFF);
             user_code[fixup.patch_site + 3] = static_cast<std::uint8_t>((disp >> 24) & 0xFF);
         }
+
+        // repoint codegen slot references into .data; the in-stream slot
+        // bytes stay as dead padding so .text needs no MEM_WRITE
+        auto patch_slot_sites = [&](const std::vector<std::size_t>& sites, std::size_t data_offset, const char* label) {
+            const std::size_t target_rva = data_rva + data_offset;
+            for (std::size_t site : sites) {
+                if (site + 4 > user_code.size()) {
+                    throw std::logic_error(std::format("{} patch site extends past generated user code", label));
+                }
+                const std::size_t code_rva = TEXT_RVA + user_code_offset + site + 4;
+                const std::int32_t disp = detail::checked_rel32(
+                    static_cast<std::int64_t>(target_rva) - static_cast<std::int64_t>(code_rva), label);
+                user_code[site + 0] = static_cast<std::uint8_t>(disp & 0xFF);
+                user_code[site + 1] = static_cast<std::uint8_t>((disp >> 8) & 0xFF);
+                user_code[site + 2] = static_cast<std::uint8_t>((disp >> 16) & 0xFF);
+                user_code[site + 3] = static_cast<std::uint8_t>((disp >> 24) & 0xFF);
+            }
+        };
+        patch_slot_sites(cfg.global_slot_fixups, DATA_GLOBAL_SLOT_OFF, "UEFI global slot fixup");
+        patch_slot_sites(cfg.pfor_pool_slot_fixups, DATA_PFOR_POOL_SLOT_OFF, "UEFI pfor pool slot fixup");
+        patch_slot_sites(cfg.pfor_lock_slot_fixups, DATA_PFOR_LOCK_SLOT_OFF, "UEFI pfor lock slot fixup");
 
         auto text = build_code(user_code, cfg.main_offset, data_rva, layout);
         std::size_t text_file_sz = detail::align_up(text.size(), FILE_ALIGN);
@@ -429,7 +459,6 @@ public:
         text_sh.SizeOfRawData = static_cast<DWORD>(text_file_sz);
         text_sh.PointerToRawData = static_cast<DWORD>(HEADER_SIZE);
         text_sh.Characteristics = IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ;
-        if (cfg.writable_text) text_sh.Characteristics |= IMAGE_SCN_MEM_WRITE;
         detail::append(efi, text_sh);
 
         IMAGE_SECTION_HEADER data_sh{};

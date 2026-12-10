@@ -1,5 +1,20 @@
 [
   {
+    "kind": "stress",
+    "Name": "test_simd_dispatch_abi",
+    "File": "tests/test_simd_dispatch_abi.sb",
+    "ExpectedExit": 0,
+    "skip_on_elf": "loads kernel32.dll QueryPerformanceCounter dynamically; windows-only test"
+  },
+  {
+    "kind": "project",
+    "Name": "live_index_across_call",
+    "ProjectFile": "tests/project_tests/live_index_call/sable.project",
+    "ExeFile": "tests/project_tests/live_index_call/LiveIndexCall.exe",
+    "ExpectedExit": 18,
+    "RuntimeTimeoutSeconds": 5
+  },
+  {
     "kind": "compile",
     "Name": "test_5plus_args",
     "File": "tests/test_5plus_args.sb"

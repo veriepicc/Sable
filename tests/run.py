@@ -173,6 +173,8 @@ def execute(case, compiler, workspace, timeout, target='exe'):
     result = {'name': case['Name'], 'kind': case['kind'], 'status': 'PASS', 'error': ''}
     if case.get('skip'):
         return dict(result, status='SKIP', error=case['skip'], milliseconds=0)
+    if target == 'elf' and case.get('skip_on_elf'):
+        return dict(result, status='SKIP', error=case['skip_on_elf'], milliseconds=0)
     try:
         kind = case['kind']
         source = workspace / case.get('ProjectFile', case.get('File', ''))

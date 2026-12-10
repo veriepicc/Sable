@@ -1,0 +1,32 @@
+using Clock = fn(ptr) -> int
+
+fn ticks(clock: Clock) -> int {
+    var stamp = 0
+    if clock((&stamp) as ptr) == 0 { return 0 }
+    return stamp
+}
+
+fn kernel() -> int {
+    let n = 1000003
+    let values = malloc(n * 8) as *int
+    if values == 0 { return -1 }
+    parallel for i in range(0, n) { values[i] = i }
+    parallel for i in range(0, n) { values[i] = values[i] + 7 }
+    let result = values[0] + values[n / 2] + values[n - 1]
+    free(values)
+    return result
+}
+
+fn main() -> int {
+    let module = load_library("kernel32.dll")
+    let clock = get_proc(module, "QueryPerformanceCounter") as Clock
+    let freq = get_proc(module, "QueryPerformanceFrequency") as Clock
+    if clock == 0 || freq == 0 { return 1 }
+    let hz = ticks(freq)
+    let first = ticks(clock)
+    let result = kernel()
+    let last = ticks(clock)
+    if result != 1500024 { return 2 }
+    if hz <= 0 || first <= 0 || last < first { return 3 }
+    return 0
+}

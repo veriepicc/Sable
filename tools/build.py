@@ -23,13 +23,18 @@ STD_CPPM_CANDIDATES = [
 def find_compiler(requested: str | None) -> str:
     if requested:
         return requested
-    for name in ("clang++-20", "clang++-19", "clang++"):
+    for name in ("clang++-20", "clang++-19", "clang++", "g++-14", "g++-13", "g++"):
         if shutil.which(name):
             return name
-    sys.exit("error: no Clang C++23 compiler found (install clang-19 and libc++-19-dev)")
+    sys.exit("error: no C++23 compiler found (install clang-19 + libc++-19-dev, or g++ >= 13)")
 
 
 def find_std_cppm() -> Path:
+    if path := os.environ.get("SABLE_STD_CPPM"):
+        module = Path(path).resolve()
+        if not module.is_file():
+            sys.exit(f"error: SABLE_STD_CPPM does not name a file: {module}")
+        return module
     for p in STD_CPPM_CANDIDATES:
         if p.is_file():
             return p
@@ -77,6 +82,197 @@ def needs_rebuild(out: Path, inputs: list[Path]) -> bool:
     return any(inp.stat().st_mtime > out_mtime for inp in inputs if inp.exists())
 
 
+def is_gcc_compiler(cxx: str) -> bool:
+    name = Path(cxx).name.lower()
+    return "clang" not in name and ("g++" in name or "gcc" in name)
+
+
+def module_layers(win: bool, lin: bool, uefi: bool) -> list[list[tuple[str, str, list[str]]]]:
+    backend_layer: list[tuple[str, str, list[str]]] = []
+    backend_deps: list[str] = []
+    if win:
+        backend_layer.append(("sable.pe", "src/pe.ixx", ["sable.ast", "sable.types"]))
+        backend_deps.append("sable.pe")
+    if lin:
+        backend_layer.append(("sable.elf", "src/elf.ixx", ["sable.ast", "sable.types"]))
+        backend_deps.append("sable.elf")
+    if uefi:
+        backend_layer.append(("sable.uefi", "src/uefi.ixx", ["sable.ast", "sable.types"]))
+        backend_deps.append("sable.uefi")
+    return [
+        [
+            ("sable.types", "src/types.ixx", []),
+            ("sable.stdlib", "src/stdlib.ixx", []),
+        ],
+        [
+            ("sable.ast", "src/ast.ixx", ["sable.types"]),
+            ("sable.errors", "src/errors.ixx", ["sable.types"]),
+            ("sable.lexer", "src/lexer.ixx", ["sable.types"]),
+            ("sable.x64", "src/x64.ixx", ["sable.types"]),
+        ],
+        [
+            ("sable.parser", "src/parser.ixx", ["sable.types", "sable.lexer", "sable.ast", "sable.errors"]),
+            ("sable.vectorize", "src/vectorize.ixx", ["sable.x64"]),
+            ("sable.warnings", "src/warnings.ixx", ["sable.types", "sable.ast"]),
+            *backend_layer,
+        ],
+        [
+            ("sable.project", "src/project.ixx", ["sable.lexer", "sable.parser", "sable.ast"]),
+            ("sable.codegen", "src/codegen.ixx", [
+                "sable.types", "sable.ast", "sable.errors", "sable.x64",
+                "sable.lexer", "sable.parser", "sable.stdlib", "sable.vectorize",
+            ]),
+        ],
+        [
+            ("sable", "src/sable.ixx", [
+                "sable.types", "sable.lexer", "sable.parser", "sable.ast",
+                "sable.codegen", "sable.x64", *backend_deps, "sable.errors", "sable.warnings",
+            ]),
+        ],
+        [
+            ("main", "src/main.ixx", ["sable", *backend_deps, "sable.project"]),
+        ],
+    ]
+
+
+def build_with_gcc(args, cxx: str, win: bool, lin: bool, uefi: bool) -> int:
+    # GCC's -fmodules-ts ICEs on this codebase (headers in global module
+    # fragments trip module serialization and IPA), so the gcc build
+    # amalgamates every module into one translation unit: module/import
+    # lines are stripped and the sources are concatenated in dependency
+    # order. Everything lives in named namespaces, so no module system is
+    # needed to link it. libstdc++ < 14 has no <print>, hence the shim.
+    tag = ("all" if (win and lin and uefi) else
+           "-".join(k for k, on in (("win", win), ("linux", lin), ("uefi", uefi)) if on))
+    mode = "debug" if args.debug else "release"
+    obj_dir = args.obj_dir or (ROOT / "obj" / f"linux-{mode}-{tag}-gcc")
+    out_bin = args.out or (ROOT / "bin" / "sable")
+
+    if args.clean and obj_dir.exists():
+        shutil.rmtree(obj_dir)
+    gcc_include = obj_dir / "gcc-include"
+    gcc_include.mkdir(parents=True, exist_ok=True)
+    out_bin.parent.mkdir(parents=True, exist_ok=True)
+    maybe_regenerate_stdlib()
+
+    (gcc_include / "print").write_text(
+        "#pragma once\n"
+        "#include <format>\n#include <iostream>\n#include <ostream>\n"
+        "#include <string_view>\n#include <utility>\n"
+        "namespace std {\n"
+        "template <typename... Args>\n"
+        "inline void print(const char* fmt, Args&&... args) { std::cout << std::vformat(std::string_view(fmt), std::make_format_args(args...)); }\n"
+        "template <typename... Args>\n"
+        "inline void print(std::ostream& os, const char* fmt, Args&&... args) { os << std::vformat(std::string_view(fmt), std::make_format_args(args...)); }\n"
+        "template <typename... Args>\n"
+        "inline void println(const char* fmt, Args&&... args) { std::cout << std::vformat(std::string_view(fmt), std::make_format_args(args...)) << '\\n'; }\n"
+        "template <typename... Args>\n"
+        "inline void println(std::ostream& os, const char* fmt, Args&&... args) { os << std::vformat(std::string_view(fmt), std::make_format_args(args...)) << '\\n'; }\n"
+        "inline void print(const char* s) { std::cout << s; }\n"
+        "inline void print(std::ostream& os, const char* s) { os << s; }\n"
+        "inline void println(const char* s) { std::cout << s << '\\n'; }\n"
+        "inline void println() { std::cout << '\\n'; }\n"
+        "} // namespace std\n"
+    )
+    gcc_std_headers = [
+        "algorithm", "array", "atomic", "bit", "charconv", "chrono", "compare",
+        "concepts", "cstdint", "cstdio", "cstdlib", "cstring", "expected",
+        "filesystem", "format", "fstream", "functional", "initializer_list",
+        "iostream", "limits", "map", "memory", "mutex", "numeric", "optional",
+        "print", "random", "ranges", "set", "span", "sstream", "stdexcept",
+        "string", "string_view", "system_error", "thread", "tuple",
+        "type_traits", "unordered_map", "unordered_set", "utility", "variant",
+        "vector", "cassert", "cctype", "cmath", "cstdarg",
+    ]
+    (gcc_include / "sable_gcc_std.h").write_text(
+        "#pragma once\n" + "".join(f"#include <{h}>\n" for h in gcc_std_headers)
+    )
+
+    layers = module_layers(win, lin, uefi)
+    items = [item for layer in layers for item in layer]
+
+    amalgam = obj_dir / "sable_amalgam.cpp"
+    parts: list[str] = ['#include "sable_gcc_std.h"\n']
+    seen_opus_alias = False
+    # pe.ixx and uefi.ixx each carry an identical global IMAGE_* block;
+    # in one TU the second copy must be dropped
+    seen_image_consts: set[str] = set()
+    seen_image_structs: set[str] = set()
+    skip_struct_depth = 0
+    for mod_name, src_rel, _deps in items:
+        text = (ROOT / src_rel).read_text()
+        if text.startswith("\ufeff"):
+            text = text[1:]
+        out_lines: list[str] = []
+        for line in text.splitlines(True):
+            stripped = line.strip()
+            if skip_struct_depth > 0:
+                skip_struct_depth += line.count("{") - line.count("}")
+                continue
+            if stripped == "module;" or stripped == "import std;":
+                continue
+            if (stripped.startswith("export module ")
+                    or stripped.startswith("export import ")
+                    or stripped.startswith("import sable.")
+                    or stripped == "import sable;"):
+                continue
+            if stripped == "namespace opus = sable;":
+                if seen_opus_alias:
+                    continue
+                seen_opus_alias = True
+            if line.startswith("inline constexpr ") and " IMAGE_" in line:
+                cname = line.split(" IMAGE_", 1)[1].split()[0].rstrip(";")
+                if cname in seen_image_consts:
+                    continue
+                seen_image_consts.add(cname)
+            if line.startswith("struct ") and " {" in line:
+                sname = line.split()[1].rstrip("{")
+                if sname.startswith("IMAGE_"):
+                    if sname in seen_image_structs:
+                        skip_struct_depth = 1
+                        continue
+                    seen_image_structs.add(sname)
+            if stripped.startswith("export "):
+                indent = line[:len(line) - len(line.lstrip())]
+                line = indent + stripped[len("export "):] + "\n"
+            out_lines.append(line)
+        parts.append(f"\n// ===== {src_rel} =====\n")
+        parts.append("".join(out_lines))
+    amalgam.write_text("".join(parts))
+
+    common_flags = [
+        "-std=c++23",
+        f"-I{gcc_include}",
+        f"-DSABLE_BACKEND_WINDOWS={int(win)}",
+        f"-DSABLE_BACKEND_LINUX={int(lin)}",
+        f"-DSABLE_BACKEND_UEFI={int(uefi)}",
+        "-ffunction-sections",
+        "-fdata-sections",
+        *(["-O0", "-g", "-DOPUS_DEBUG"] if args.debug else ["-O3", "-DNDEBUG"]),
+    ]
+
+    t0 = time.perf_counter()
+    src_paths = [ROOT / src_rel for _name, src_rel, _deps in items]
+    if needs_rebuild(out_bin, [amalgam, *src_paths]):
+        print(f"[link] {out_bin} (gcc amalgamation, {amalgam.stat().st_size:,} bytes)")
+        link_cmd = [
+            cxx, *common_flags, str(amalgam),
+            "-Wl,--gc-sections", "-pthread",
+            *([] if args.debug else ["-Wl,--strip-all"]),
+            "-o", str(out_bin),
+        ]
+        try:
+            run_cmd(link_cmd, "link")
+        except RuntimeError:
+            return 1
+
+    elapsed = time.perf_counter() - t0
+    size = out_bin.stat().st_size
+    enabled = ", ".join(k for k, on in (("windows", win), ("linux", lin), ("uefi/bios", uefi)) if on)
+    print(f"Built {out_bin} ({size:,} bytes, {elapsed:.2f}s) [backends: {enabled}] (gcc)")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build Sable natively with Clang C++23 modules")
     parser.add_argument("--backends", default="all", help="Backends to compile in: all, or comma-separated windows,linux,uefi")
@@ -90,6 +286,8 @@ def main() -> int:
 
     win, lin, uefi = parse_backends(args.backends)
     cxx = find_compiler(args.compiler)
+    if is_gcc_compiler(cxx):
+        return build_with_gcc(args, cxx, win, lin, uefi)
     std_cppm = find_std_cppm()
 
     tag = ("all" if (win and lin and uefi) else
@@ -142,53 +340,7 @@ def main() -> int:
                  "-ffunction-sections", "-fdata-sections",
                  "-c", str(std_pcm), "-o", str(std_obj)], "std.o")
 
-    # module dag grouped into parallel build layers
-    backend_layer: list[tuple[str, str, list[str]]] = []
-    backend_deps: list[str] = []
-    if win:
-        backend_layer.append(("sable.pe", "src/pe.ixx", ["sable.ast", "sable.types"]))
-        backend_deps.append("sable.pe")
-    if lin:
-        backend_layer.append(("sable.elf", "src/elf.ixx", ["sable.ast", "sable.types"]))
-        backend_deps.append("sable.elf")
-    if uefi:
-        backend_layer.append(("sable.uefi", "src/uefi.ixx", ["sable.ast", "sable.types"]))
-        backend_deps.append("sable.uefi")
-
-    layers: list[list[tuple[str, str, list[str]]]] = [
-        [
-            ("sable.types", "src/types.ixx", []),
-            ("sable.stdlib", "src/stdlib.ixx", []),
-        ],
-        [
-            ("sable.ast", "src/ast.ixx", ["sable.types"]),
-            ("sable.errors", "src/errors.ixx", ["sable.types"]),
-            ("sable.lexer", "src/lexer.ixx", ["sable.types"]),
-            ("sable.x64", "src/x64.ixx", ["sable.types"]),
-        ],
-        [
-            ("sable.parser", "src/parser.ixx", ["sable.types", "sable.lexer", "sable.ast", "sable.errors"]),
-            ("sable.vectorize", "src/vectorize.ixx", ["sable.x64"]),
-            ("sable.warnings", "src/warnings.ixx", ["sable.types", "sable.ast"]),
-            *backend_layer,
-        ],
-        [
-            ("sable.project", "src/project.ixx", ["sable.lexer", "sable.parser", "sable.ast"]),
-            ("sable.codegen", "src/codegen.ixx", [
-                "sable.types", "sable.ast", "sable.errors", "sable.x64",
-                "sable.lexer", "sable.parser", "sable.stdlib", "sable.vectorize",
-            ]),
-        ],
-        [
-            ("sable", "src/sable.ixx", [
-                "sable.types", "sable.lexer", "sable.parser", "sable.ast",
-                "sable.codegen", "sable.x64", *backend_deps, "sable.errors", "sable.warnings",
-            ]),
-        ],
-        [
-            ("main", "src/main.ixx", ["sable", *backend_deps, "sable.project"]),
-        ],
-    ]
+    layers = module_layers(win, lin, uefi)
 
     obj_files = [std_obj]
     compile_obj_flags = ["-std=c++23", *(["-O0", "-g"] if args.debug else ["-O3"]),
