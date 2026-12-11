@@ -15,6 +15,21 @@ fn fill64(p: ptr, n: int, base: int) -> int {
 }
 
 fn main() -> int {
+    // record this machine's feature bits: this test has faulted with #UD on
+    // some CI runners despite the gates below, and the log needs to show
+    // what the detectors actually reported there
+    print("avx2=")
+    print_int(simd_has_avx2())
+    print(" f=")
+    print_int(simd_has_avx512f())
+    print(" dq=")
+    print_int(simd_has_avx512dq())
+    print(" ifma=")
+    print_int(simd_has_avx512ifma())
+    print(" vl=")
+    print_int(simd_has_avx512vl())
+    println("")
+
     let a = mem.make_zero(64)
     let b = mem.make_zero(64)
     let o = mem.make_zero(64)
