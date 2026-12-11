@@ -6688,6 +6688,238 @@ private:
         return total;
     }
 
+    // index of identifier uses for one statement list. lets the range
+    // queries count_ident_uses_in_range / find_last_ident_use_in_range /
+    // can_skip_stmt be answered in O(log n) (or O(1) for skippability)
+    // instead of rescanning the tail of the list per candidate: a use
+    // counts at/after start and strictly before the next top-level let
+    // that redefines the name. can_skip_stmt sits inside loops that
+    // advance over the list, so the naive tail rescan made compiling a
+    // function with N lets O(N^3) (2000 lets: ~11s, 4000 lets: >30s)
+    // even though the other passes are linear/quadratic. the collectors
+    // below mirror count_ident_uses_in_expr/_stmt exactly.
+    struct StmtUseIndex {
+        // (stmt index, occurrence count) pairs, ascending by stmt index
+        std::unordered_map<std::string, std::vector<std::pair<std::size_t, std::size_t>>> uses_by_name;
+        std::unordered_map<std::string, std::vector<std::size_t>> defs_by_name;
+        // can_skip_stmt result per stmt index, precomputed so the
+        // advance-over-skippable loops are plain array reads
+        std::vector<char> skippable;
+    };
+
+    static void collect_ident_uses_expr(const ast::Expr& expr, std::unordered_map<std::string, std::size_t>& out) {
+        std::visit(overloaded{
+            [&](const ast::LiteralExpr&) {},
+            [&](const ast::IdentExpr& e) { out[e.name]++; },
+            [&](const ast::BinaryExpr& e) {
+                collect_ident_uses_expr(*e.lhs, out);
+                collect_ident_uses_expr(*e.rhs, out);
+            },
+            [&](const ast::UnaryExpr& e) { collect_ident_uses_expr(*e.operand, out); },
+            [&](const ast::CallExpr& e) {
+                collect_ident_uses_expr(*e.callee, out);
+                for (const auto& arg : e.args) collect_ident_uses_expr(*arg, out);
+            },
+            [&](const ast::IndexExpr& e) {
+                collect_ident_uses_expr(*e.base, out);
+                collect_ident_uses_expr(*e.index, out);
+            },
+            [&](const ast::FieldExpr& e) { collect_ident_uses_expr(*e.base, out); },
+            [&](const ast::CastExpr& e) { collect_ident_uses_expr(*e.expr, out); },
+            [&](const ast::FStringExpr& e) {
+                for (const auto& part : e.parts) {
+                    if (part.is_expr && part.expr) collect_ident_uses_expr(*part.expr, out);
+                }
+            },
+            [&](const ast::ArrayExpr& e) {
+                for (const auto& elem : e.elements) collect_ident_uses_expr(*elem, out);
+            },
+            [&](const ast::StructExpr& e) {
+                for (const auto& [_, value] : e.fields) collect_ident_uses_expr(*value, out);
+            },
+            [&](const ast::IfExpr& e) {
+                collect_ident_uses_expr(*e.condition, out);
+                for (const auto& stmt : e.then_block) collect_ident_uses_stmt(*stmt, out);
+                if (e.else_block) {
+                    for (const auto& stmt : *e.else_block) collect_ident_uses_stmt(*stmt, out);
+                }
+            },
+            [&](const ast::BlockExpr& e) {
+                for (const auto& stmt : e.block.stmts) collect_ident_uses_stmt(*stmt, out);
+                if (e.block.result) collect_ident_uses_expr(*e.block.result, out);
+            },
+            [&](const ast::SpawnExpr& e) {
+                collect_ident_uses_expr(*e.callee, out);
+                for (const auto& arg : e.args) collect_ident_uses_expr(*arg, out);
+            },
+            [&](const ast::AwaitExpr& e) { collect_ident_uses_expr(*e.handle, out); },
+            [&](const ast::AtomicLoadExpr& e) { collect_ident_uses_expr(*e.ptr, out); },
+            [&](const ast::AtomicStoreExpr& e) {
+                collect_ident_uses_expr(*e.ptr, out);
+                collect_ident_uses_expr(*e.value, out);
+            },
+            [&](const ast::AtomicAddExpr& e) {
+                collect_ident_uses_expr(*e.ptr, out);
+                collect_ident_uses_expr(*e.value, out);
+            },
+            [&](const ast::AtomicCompareExchangeExpr& e) {
+                collect_ident_uses_expr(*e.ptr, out);
+                collect_ident_uses_expr(*e.expected, out);
+                collect_ident_uses_expr(*e.desired, out);
+            },
+        }, expr.kind);
+    }
+
+    static void collect_ident_uses_stmt(const ast::Stmt& stmt, std::unordered_map<std::string, std::size_t>& out) {
+        std::visit(overloaded{
+            [&](const ast::LetStmt& s) {
+                if (s.init) collect_ident_uses_expr(*s.init, out);
+            },
+            [&](const ast::ExprStmt& s) { collect_ident_uses_expr(*s.expr, out); },
+            [&](const ast::ReturnStmt& s) {
+                if (s.value) collect_ident_uses_expr(*s.value, out);
+            },
+            [&](const ast::IfStmt& s) {
+                collect_ident_uses_expr(*s.condition, out);
+                for (const auto& inner : s.then_block) collect_ident_uses_stmt(*inner, out);
+                if (s.else_block) {
+                    for (const auto& inner : *s.else_block) collect_ident_uses_stmt(*inner, out);
+                }
+            },
+            [&](const ast::SwitchStmt& s) {
+                collect_ident_uses_expr(*s.subject, out);
+                for (const auto& branch : s.cases) {
+                    collect_ident_uses_expr(*branch.value, out);
+                    for (const auto& inner : branch.body) collect_ident_uses_stmt(*inner, out);
+                }
+                if (s.else_block) {
+                    for (const auto& inner : *s.else_block) collect_ident_uses_stmt(*inner, out);
+                }
+            },
+            [&](const ast::WhileStmt& s) {
+                collect_ident_uses_expr(*s.condition, out);
+                for (const auto& inner : s.body) collect_ident_uses_stmt(*inner, out);
+            },
+            [&](const ast::ForStmt& s) {
+                collect_ident_uses_expr(*s.iterable, out);
+                for (const auto& inner : s.body) collect_ident_uses_stmt(*inner, out);
+            },
+            [&](const ast::LoopStmt& s) {
+                for (const auto& inner : s.body) collect_ident_uses_stmt(*inner, out);
+            },
+            [&](const ast::BlockStmt& s) {
+                for (const auto& inner : s.block.stmts) collect_ident_uses_stmt(*inner, out);
+            },
+            [&](const ast::DeferStmt& s) {
+                if (s.stmt) collect_ident_uses_stmt(*s.stmt, out);
+            },
+            [&](const ast::ParallelForStmt& s) {
+                collect_ident_uses_expr(*s.start, out);
+                collect_ident_uses_expr(*s.end, out);
+                for (const auto& inner : s.body) collect_ident_uses_stmt(*inner, out);
+            },
+            [&](const auto&) {},
+        }, stmt.kind);
+    }
+
+    [[nodiscard]] static std::size_t next_def_at_or_after(const StmtUseIndex& index, const std::string& name, std::size_t start) {
+        if (const auto dit = index.defs_by_name.find(name); dit != index.defs_by_name.end()) {
+            const auto& defs = dit->second;
+            if (const auto it = std::lower_bound(defs.begin(), defs.end(), start); it != defs.end()) {
+                return *it;
+            }
+        }
+        return (std::numeric_limits<std::size_t>::max)();
+    }
+
+    [[nodiscard]] static StmtUseIndex build_stmt_use_index(const std::vector<ast::StmtPtr>& stmts) {
+        StmtUseIndex index;
+        std::unordered_map<std::string, std::size_t> counts;
+        for (std::size_t j = 0; j < stmts.size(); ++j) {
+            counts.clear();
+            collect_ident_uses_stmt(*stmts[j], counts);
+            for (const auto& [name, count] : counts) {
+                index.uses_by_name[name].push_back({j, count});
+            }
+            if (stmts[j]->is<ast::LetStmt>()) {
+                index.defs_by_name[stmts[j]->as<ast::LetStmt>().name].push_back(j);
+            }
+        }
+        index.skippable.assign(stmts.size(), 0);
+        for (std::size_t j = 0; j < stmts.size(); ++j) {
+            const auto& stmt = *stmts[j];
+            if (!stmt.is<ast::LetStmt>()) continue;
+            const auto& let = stmt.as<ast::LetStmt>();
+            if (let.is_mut || !let.init) continue;
+            if (count_ident_uses_in_expr(let.name, *let.init) != 0) continue;
+            if (!expr_is_side_effect_free(*let.init)) continue;
+            // same answer the can_skip_stmt tail rescan would give
+            const auto uit = index.uses_by_name.find(let.name);
+            if (uit != index.uses_by_name.end()) {
+                const std::size_t limit = next_def_at_or_after(index, let.name, j + 1);
+                const auto& uses = uit->second;
+                const auto it = std::lower_bound(uses.begin(), uses.end(), j + 1,
+                    [](const auto& pair, std::size_t value) { return pair.first < value; });
+                if (it != uses.end() && it->first < limit) continue;
+            }
+            index.skippable[j] = 1;
+        }
+        return index;
+    }
+
+    [[nodiscard]] static bool ident_used_in_range(const StmtUseIndex& index, const std::string& name, std::size_t start) {
+        const auto uit = index.uses_by_name.find(name);
+        if (uit == index.uses_by_name.end()) {
+            return false;
+        }
+        const std::size_t limit = next_def_at_or_after(index, name, start);
+        const auto& uses = uit->second;
+        const auto it = std::lower_bound(uses.begin(), uses.end(), start,
+            [](const auto& pair, std::size_t value) { return pair.first < value; });
+        return it != uses.end() && it->first < limit;
+    }
+
+    // indexed count_ident_uses_in_range; stops once the running total
+    // reaches cap (callers only compare small thresholds: == 0, == 1,
+    // > 1 && <= 3, >= 2)
+    [[nodiscard]] static std::size_t count_ident_uses_in_range_indexed(const StmtUseIndex& index, const std::string& name, std::size_t start, std::size_t cap) {
+        const auto uit = index.uses_by_name.find(name);
+        if (uit == index.uses_by_name.end()) {
+            return 0;
+        }
+        const std::size_t limit = next_def_at_or_after(index, name, start);
+        const auto& uses = uit->second;
+        auto it = std::lower_bound(uses.begin(), uses.end(), start,
+            [](const auto& pair, std::size_t value) { return pair.first < value; });
+        std::size_t total = 0;
+        for (; it != uses.end() && it->first < limit; ++it) {
+            total += it->second;
+            if (total >= cap) {
+                return total;
+            }
+        }
+        return total;
+    }
+
+    [[nodiscard]] static std::optional<std::size_t> find_last_ident_use_in_range_indexed(const StmtUseIndex& index, const std::string& name, std::size_t start) {
+        const auto uit = index.uses_by_name.find(name);
+        if (uit == index.uses_by_name.end()) {
+            return std::nullopt;
+        }
+        const std::size_t limit = next_def_at_or_after(index, name, start);
+        const auto& uses = uit->second;
+        auto it = std::lower_bound(uses.begin(), uses.end(), limit,
+            [](const auto& pair, std::size_t value) { return pair.first < value; });
+        if (it == uses.begin()) {
+            return std::nullopt;
+        }
+        --it;
+        if (it->first < start) {
+            return std::nullopt;
+        }
+        return it->first;
+    }
+
     [[nodiscard]] std::unordered_set<const ast::Expr*> plan_unread_local_updates(const ast::StmtSuite& body) const {
         using Op = ast::BinaryExpr::Op;
         std::unordered_set<const ast::Expr*> dead;
@@ -8795,7 +9027,7 @@ private:
         return true;
     }
 
-    [[nodiscard]] bool generate_prefix_let_while_return_fastpath(const std::vector<ast::StmtPtr>& stmts, std::size_t start_index, std::size_t& consumed) {
+    [[nodiscard]] bool generate_prefix_let_while_return_fastpath(const std::vector<ast::StmtPtr>& stmts, std::size_t start_index, std::size_t& consumed, const StmtUseIndex* use_index = nullptr) {
         if (!current_scope_ || !stmts[start_index]->is<ast::LetStmt>()) {
             return false;
         }
@@ -8814,7 +9046,7 @@ private:
         }
 
         std::size_t return_index = while_index + 1;
-        while (return_index < stmts.size() && can_skip_stmt(stmts, return_index)) {
+        while (return_index < stmts.size() && can_skip_stmt(stmts, return_index, use_index)) {
             return_index++;
         }
         if (return_index >= stmts.size() || !stmts[return_index]->is<ast::ReturnStmt>()) {
@@ -8822,7 +9054,7 @@ private:
         }
 
         std::size_t later_live = return_index + 1;
-        while (later_live < stmts.size() && can_skip_stmt(stmts, later_live)) {
+        while (later_live < stmts.size() && can_skip_stmt(stmts, later_live, use_index)) {
             later_live++;
         }
         if (later_live != stmts.size()) {
@@ -9555,7 +9787,7 @@ private:
                stmt.is<ast::BlockStmt>();
     }
 
-    [[nodiscard]] bool can_skip_stmt(const std::vector<ast::StmtPtr>& stmts, std::size_t index) {
+    [[nodiscard]] bool can_skip_stmt(const std::vector<ast::StmtPtr>& stmts, std::size_t index, const StmtUseIndex* use_index = nullptr) {
         const auto& stmt = *stmts[index];
         if (!stmt.is<ast::LetStmt>()) {
             return false;
@@ -9570,6 +9802,9 @@ private:
         }
         if (!expr_is_side_effect_free(*let.init)) {
             return false;
+        }
+        if (use_index) {
+            return index < use_index->skippable.size() && use_index->skippable[index] != 0;
         }
         return count_ident_uses_in_range(let.name, stmts, index + 1) == 0;
     }
@@ -9683,6 +9918,16 @@ private:
         std::unordered_map<std::size_t, FusedProducerMap> fused_pfor_maps;
         analyze_pfor_fusion(stmts, start_index, skip_pfor_stmts, fused_pfor_maps);
 
+        // can_skip_stmt's tail rescan is cubic over long lists (see
+        // StmtUseIndex); only pay the index build for lists long enough
+        // for the rescan to matter
+        StmtUseIndex use_index_storage;
+        const StmtUseIndex* use_index = nullptr;
+        if (stmts.size() > 64) {
+            use_index_storage = build_stmt_use_index(stmts);
+            use_index = &use_index_storage;
+        }
+
         std::unordered_map<std::size_t, std::vector<std::string>> expirations;
         std::unordered_map<std::size_t, std::vector<const Symbol*>> reg_expirations;
         std::unordered_map<std::size_t, std::vector<std::string>> inline_call_reg_expirations;
@@ -9712,19 +9957,19 @@ private:
             }
 
             std::size_t consumed = i;
-            if (stmts[i]->is<ast::LetStmt>() && generate_prefix_let_while_return_fastpath(stmts, i, consumed)) {
+            if (stmts[i]->is<ast::LetStmt>() && generate_prefix_let_while_return_fastpath(stmts, i, consumed, use_index)) {
                 i = consumed;
                 continue;
             }
 
             if (stmts[i]->is<ast::WhileStmt>()) {
                 std::size_t next_live = i + 1;
-                while (next_live < stmts.size() && can_skip_stmt(stmts, next_live)) {
+                while (next_live < stmts.size() && can_skip_stmt(stmts, next_live, use_index)) {
                     next_live++;
                 }
                 if (next_live < stmts.size() && stmts[next_live]->is<ast::ReturnStmt>()) {
                     std::size_t later_live = next_live + 1;
-                    while (later_live < stmts.size() && can_skip_stmt(stmts, later_live)) {
+                    while (later_live < stmts.size() && can_skip_stmt(stmts, later_live, use_index)) {
                         later_live++;
                     }
                     if (later_live == stmts.size()) {
@@ -9798,13 +10043,15 @@ private:
                     expr_is_side_effect_free(*let.init) &&
                     can_generate_pure_expr(*let.init)) {
                     std::size_t next_live = i + 1;
-                    while (next_live < stmts.size() && can_skip_stmt(stmts, next_live)) {
+                    while (next_live < stmts.size() && can_skip_stmt(stmts, next_live, use_index)) {
                         next_live++;
                     }
                     if (next_live < stmts.size() && stmt_can_consume_inline(*stmts[next_live]) &&
                         !stmt_uses_ident_as_lvalue_or_addr(let.name, *stmts[next_live])) {
                         std::size_t next_uses = count_ident_uses_in_stmt(let.name, *stmts[next_live]);
-                        std::size_t later_uses = count_ident_uses_in_range(let.name, stmts, next_live + 1);
+                        std::size_t later_uses = use_index
+                            ? count_ident_uses_in_range_indexed(*use_index, let.name, next_live + 1, 4)
+                            : count_ident_uses_in_range(let.name, stmts, next_live + 1);
                         bool allow_multi_inline = next_uses > 1 && next_uses <= 3 && expr_is_single_use_inline_safe(*let.init);
                         if ((next_uses == 1 || allow_multi_inline) && later_uses == 0) {
                             current_scope_->push_inline(let.name, let.init.get());
@@ -9823,7 +10070,9 @@ private:
                     inline_safe_call_init && uses_ident_in_call_arg_context_in_range(let.name, stmts, i + 1);
                 bool registerizable_immutable_init =
                     !let.is_mut && let.init && can_registerize_immutable_let_init(*let.init);
-                auto last_use = find_last_ident_use_in_range(let.name, stmts, i + 1);
+                auto last_use = use_index
+                    ? find_last_ident_use_in_range_indexed(*use_index, let.name, i + 1)
+                    : find_last_ident_use_in_range(let.name, stmts, i + 1);
                 // inline eligibility does not guarantee call-free emission
                 bool lives_across_call =
                     last_use && range_contains_call(stmts, i + 1, *last_use + 1);
@@ -9832,7 +10081,9 @@ private:
                     !later_call_arg_uses &&
                     !lives_across_call &&
                     !(inline_safe_call_init && !active_inline_safe_call_reg_lets.empty())) {
-                    std::size_t remaining_uses = count_ident_uses_in_range(let.name, stmts, i + 1);
+                    std::size_t remaining_uses = use_index
+                        ? count_ident_uses_in_range_indexed(*use_index, let.name, i + 1, 2)
+                        : count_ident_uses_in_range(let.name, stmts, i + 1);
                     if (remaining_uses >= 2) {
                         if (available_scratch_reg_count({x64::Reg::R11}) > 2) {
                             auto reg = pick_scratch_reg({x64::Reg::R11});

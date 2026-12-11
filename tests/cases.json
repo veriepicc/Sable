@@ -301,6 +301,19 @@
   },
   {
     "kind": "reject",
+    "Name": "invalid_deep_type",
+    "File": "tests/invalid_deep_type.sb",
+    "ExpectedErrorContains": "maximum type nesting depth exceeded"
+  },
+  {
+    "kind": "run",
+    "Name": "run_many_locals",
+    "File": "tests/run_many_locals.sb",
+    "ExpectedExit": 0,
+    "ExpectedOutput": "Program returned: 3"
+  },
+  {
+    "kind": "reject",
     "Name": "invalid_unknown_string_escape",
     "File": "tests/invalid_unknown_string_escape.sb"
   },
