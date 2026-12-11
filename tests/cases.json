@@ -283,6 +283,24 @@
   },
   {
     "kind": "reject",
+    "Name": "invalid_deep_parens",
+    "File": "tests/invalid_deep_parens.sb",
+    "ExpectedErrorContains": "maximum expression nesting depth exceeded"
+  },
+  {
+    "kind": "reject",
+    "Name": "invalid_unary_chain",
+    "File": "tests/invalid_unary_chain.sb",
+    "ExpectedErrorContains": "maximum expression nesting depth exceeded"
+  },
+  {
+    "kind": "reject",
+    "Name": "invalid_long_chain",
+    "File": "tests/invalid_long_chain.sb",
+    "ExpectedErrorContains": "expression too long"
+  },
+  {
+    "kind": "reject",
     "Name": "invalid_unknown_string_escape",
     "File": "tests/invalid_unknown_string_escape.sb"
   },

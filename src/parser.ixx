@@ -153,6 +153,9 @@ private:
     std::size_t stmt_depth_ = 0;
     std::size_t expr_depth_ = 0;
     static constexpr std::size_t MAX_PARSE_NESTING = 256;
+    // flat operator/postfix chains build trees as deep as their length;
+    // recursive walkers overflow on very long ones, so cap chain length
+    static constexpr std::size_t MAX_EXPR_CHAIN = 4096;
 
     enum class NameMode {
         Standard,
@@ -3033,6 +3036,7 @@ private:
         auto lhs = parse_unary();
         if (!lhs) return std::nullopt;
 
+        std::size_t chain_len = 0;
         while (true) {
             auto result = get_binary_op(current().kind);
             if (!result) break;
@@ -3065,7 +3069,12 @@ private:
             }
             auto [op, prec] = *result;
             if (prec < min_prec) break;
-            
+
+            if (++chain_len > MAX_EXPR_CHAIN) {
+                error("expression too long");
+                return std::nullopt;
+            }
+
             advance();
             bool right_assoc = (op == ast::BinaryExpr::Op::Assign ||
                                 op == ast::BinaryExpr::Op::AddAssign ||
@@ -3078,7 +3087,23 @@ private:
                                 op == ast::BinaryExpr::Op::BitXorAssign ||
                                 op == ast::BinaryExpr::Op::ShlAssign ||
                                 op == ast::BinaryExpr::Op::ShrAssign);
-            auto rhs = parse_expr_prec(right_assoc ? prec : prec + 1);
+            std::optional<ast::ExprPtr> rhs;
+            if (right_assoc) {
+                // assignment chains recurse here (a = b = c = ...); bound
+                // the recursion like other nesting (see parse_unary)
+                if (expr_depth_ >= MAX_PARSE_NESTING) {
+                    error("maximum expression nesting depth exceeded");
+                    return std::nullopt;
+                }
+                struct DepthGuard {
+                    std::size_t& depth;
+                    explicit DepthGuard(std::size_t& depth) : depth(depth) { ++depth; }
+                    ~DepthGuard() { --depth; }
+                } rhs_guard(expr_depth_);
+                rhs = parse_expr_prec(prec);
+            } else {
+                rhs = parse_expr_prec(prec + 1);
+            }
             if (!rhs) return std::nullopt;
 
             auto bin = std::make_unique<ast::Expr>();
@@ -3133,7 +3158,20 @@ private:
 
     std::optional<ast::ExprPtr> parse_unary() {
         using Op = ast::UnaryExpr::Op;
-        
+
+        // prefix operators recurse directly (not via parse_expr), so this
+        // entry needs the same depth guard: 100k leading '!' otherwise
+        // recurses until the host stack overflows and the compiler dies
+        if (expr_depth_ >= MAX_PARSE_NESTING) {
+            error("maximum expression nesting depth exceeded");
+            return std::nullopt;
+        }
+        struct DepthGuard {
+            std::size_t& depth;
+            explicit DepthGuard(std::size_t& depth) : depth(depth) { ++depth; }
+            ~DepthGuard() { --depth; }
+        } guard(expr_depth_);
+
         // Prefix ++
         if (match(TokenKind::PlusPlus)) {
             auto operand = parse_unary();
@@ -3200,7 +3238,12 @@ private:
         auto expr = parse_primary();
         if (!expr) return std::nullopt;
 
+        std::size_t chain_len = 0;
         while (true) {
+            if (++chain_len > MAX_EXPR_CHAIN) {
+                error("expression too long");
+                return std::nullopt;
+            }
             if (current().kind == TokenKind::LParen && current().loc.line == previous().loc.line) {
                 advance();
                 std::vector<ast::ExprPtr> args;
