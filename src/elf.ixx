@@ -89,6 +89,7 @@ struct GenerateConfig {
     std::vector<std::size_t> global_slot_fixups;
     std::vector<std::size_t> pfor_pool_slot_fixups;
     std::vector<std::size_t> pfor_lock_slot_fixups;
+    std::vector<std::size_t> substr_cache_slot_fixups;
 };
 
 class ElfImageGenerator {
@@ -113,19 +114,23 @@ public:
     static constexpr std::size_t CRASH_HANDLER_SIZE_RELEASE = 0x10;
 
     // .data layout:
-    // [0x000..0x0ff] 32 x 8-byte function pointers (linux runtime shims)
-    // [0x100..0x11f] heap allocator state (lock, cur, end, reserved)
-    // [0x120..0x19f] 16-bucket power-of-two segregated free-list heads (32b..1mb)
-    // [0x1a0..0x1af] crash handler state (freeze latch, active flag)
+    // [0x000..] iat_idx::Count x 8-byte function pointers (linux runtime shims);
+    // the regions below must sit AFTER the table -- when the IAT grew past
+    // 32 entries the heap state at 0x100 overlapped shim slots 32..34
+    // [IAT..IAT+0x1f] heap allocator state (lock, cur, end, reserved)
+    // [heap+0x20..] 16-bucket power-of-two segregated free-list heads (32b..1mb)
+    // [after buckets] crash handler state (freeze latch, active flag)
     static constexpr std::size_t IAT_TABLE_SIZE = iat_idx::Count * 8;
-    static constexpr std::size_t HEAP_STATE_OFFSET = 0x100;
-    static constexpr std::size_t CRASH_STATE_OFFSET = 0x1A0;
-    static constexpr std::size_t DATA_BASE_SIZE = 0x1B0;
+    static constexpr std::size_t HEAP_STATE_OFFSET = IAT_TABLE_SIZE;
+    static constexpr std::size_t CRASH_STATE_OFFSET = HEAP_STATE_OFFSET + 0x20 + 16 * 8;
+    static constexpr std::size_t DATA_BASE_SIZE = CRASH_STATE_OFFSET + 0x10;
     // codegen slots relocated here from the code stream (8 bytes each)
     static constexpr std::size_t GLOBAL_SLOT_OFFSET = DATA_BASE_SIZE;
     static constexpr std::size_t PFOR_POOL_SLOT_OFFSET = GLOBAL_SLOT_OFFSET + 8;
     static constexpr std::size_t PFOR_LOCK_SLOT_OFFSET = PFOR_POOL_SLOT_OFFSET + 8;
-    static constexpr std::size_t DATA_SLOTS_END = PFOR_LOCK_SLOT_OFFSET + 8;
+    // 24-byte string_substring length cache block {ptr,len,tail}
+    static constexpr std::size_t SUBSTR_CACHE_SLOT_OFFSET = PFOR_LOCK_SLOT_OFFSET + 8;
+    static constexpr std::size_t DATA_SLOTS_END = SUBSTR_CACHE_SLOT_OFFSET + 24;
 
     struct Layout {
         std::size_t crash_handler_size;
@@ -209,6 +214,7 @@ public:
         patch_slot_sites(cfg.global_slot_fixups, GLOBAL_SLOT_OFFSET, "ELF global slot fixup");
         patch_slot_sites(cfg.pfor_pool_slot_fixups, PFOR_POOL_SLOT_OFFSET, "ELF pfor pool slot fixup");
         patch_slot_sites(cfg.pfor_lock_slot_fixups, PFOR_LOCK_SLOT_OFFSET, "ELF pfor lock slot fixup");
+        patch_slot_sites(cfg.substr_cache_slot_fixups, SUBSTR_CACHE_SLOT_OFFSET, "ELF substr cache slot fixup");
 
         // build .text (entry + print + print_hex + crash handler + linux runtime shims + user_code)
         std::array<std::uint64_t, iat_idx::Count> shim_addrs{};
@@ -232,6 +238,7 @@ public:
         if (!cfg.global_slot_fixups.empty()) data_size = std::max(data_size, GLOBAL_SLOT_OFFSET + 8);
         if (!cfg.pfor_pool_slot_fixups.empty()) data_size = std::max(data_size, PFOR_POOL_SLOT_OFFSET + 8);
         if (!cfg.pfor_lock_slot_fixups.empty()) data_size = std::max(data_size, PFOR_LOCK_SLOT_OFFSET + 8);
+        if (!cfg.substr_cache_slot_fixups.empty()) data_size = std::max(data_size, SUBSTR_CACHE_SLOT_OFFSET + 24);
         std::vector<std::uint8_t> data(data_size, 0);
         for (std::size_t i = 0; i < iat_idx::Count; ++i) {
             std::uint64_t addr = shim_addrs[i];

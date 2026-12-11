@@ -1,0 +1,148 @@
+import strbuf
+
+fn eq_lit(s: str, lit: str, count: int) -> bool {
+    if string_length(s) != count { return false }
+    for i in range(0, count) {
+        if s[i] != lit[i] { return false }
+    }
+    return true
+}
+
+fn main() -> int {
+    // 1: normal + repeat (second call must hit cache correctly)
+    let src = "hello world, substring cache!"
+    let a = string_substring(src, 6, 5)
+    if !eq_lit(a, "world", 5) { return 1 }
+    free(a)
+    let a2 = string_substring(src, 6, 5)
+    if !eq_lit(a2, "world", 5) { return 2 }
+    free(a2)
+    let a3 = string_substring(src, 0, 5)
+    if !eq_lit(a3, "hello", 5) { return 3 }
+    free(a3)
+    let a4 = string_substring(src, 13, 9)
+    if !eq_lit(a4, "substring", 9) { return 4 }
+    free(a4)
+
+    // 2: len clamp past end, twice
+    let b = string_substring(src, 24, 1000)
+    if !eq_lit(b, "ache!", 5) { return 5 }
+    free(b)
+    let b2 = string_substring(src, 24, 1000)
+    if !eq_lit(b2, "ache!", 5) { return 6 }
+    free(b2)
+
+    // 3: start past end -> empty, twice (hit path)
+    let c = string_substring(src, 500, 5)
+    if string_length(c) != 0 { return 7 }
+    free(c)
+    let c2 = string_substring(src, 500, 5)
+    if string_length(c2) != 0 { return 8 }
+    free(c2)
+    // huge start on cached string
+    let c3 = string_substring(src, 2000000000, 5)
+    if string_length(c3) != 0 { return 9 }
+    free(c3)
+
+    // 4: negative start / negative len / zero len
+    let d = string_substring(src, 0 - 3, 5)
+    if !eq_lit(d, "hello", 5) { return 10 }
+    free(d)
+    let e = string_substring(src, 2, 0 - 5)
+    if string_length(e) != 0 { return 11 }
+    free(e)
+    let f = string_substring(src, 2, 0)
+    if string_length(f) != 0 { return 12 }
+    free(f)
+    let f2 = string_substring(src, 2, 0 - 5)
+    if string_length(f2) != 0 { return 13 }
+    free(f2)
+
+    // 5: alternating strings (cache thrash, must stay correct)
+    let sa = "0123456789ABCDEF"
+    let sb = "abcdefghijklmnop"
+    for k in range(0, 4) {
+        let x = string_substring(sa, 3, 6)
+        if !eq_lit(x, "345678", 6) { return 20 }
+        free(x)
+        let y = string_substring(sb, 3, 6)
+        if !eq_lit(y, "defghi", 6) { return 21 }
+        free(y)
+    }
+
+    // 6: boundary lengths 1,7,8,9 (tail check threshold) each twice
+    let s1 = string_substring("q", 0, 1)
+    if !eq_lit(s1, "q", 1) { return 30 }
+    free(s1)
+    let s1b = string_substring("q", 0, 1)
+    if !eq_lit(s1b, "q", 1) { return 31 }
+    free(s1b)
+    let s7 = string_substring("1234567", 2, 4)
+    if !eq_lit(s7, "3456", 4) { return 32 }
+    free(s7)
+    let s7b = string_substring("1234567", 2, 4)
+    if !eq_lit(s7b, "3456", 4) { return 33 }
+    free(s7b)
+    let s8 = string_substring("12345678", 2, 4)
+    if !eq_lit(s8, "3456", 4) { return 34 }
+    free(s8)
+    let s8b = string_substring("12345678", 2, 4)
+    if !eq_lit(s8b, "3456", 4) { return 35 }
+    free(s8b)
+    let s9 = string_substring("123456789", 2, 4)
+    if !eq_lit(s9, "3456", 4) { return 36 }
+    free(s9)
+    let s9b = string_substring("123456789", 2, 4)
+    if !eq_lit(s9b, "3456", 4) { return 37 }
+    free(s9b)
+
+    // 7: empty string
+    let em = string_substring("", 0, 3)
+    if string_length(em) != 0 { return 40 }
+    free(em)
+    let em2 = string_substring("", 5, 3)
+    if string_length(em2) != 0 { return 41 }
+    free(em2)
+
+    // 8: null string -> ""
+    let n = string_substring(0 as str, 0, 5)
+    if n == 0 || string_length(n) != 0 { return 50 }
+    free(n)
+
+    // 9: strbuf growth in place must invalidate (terminator overwritten)
+    let buf = strbuf_new()
+    if !strbuf_append(buf, "abc") { return 60 }
+    let v = strbuf_terminate_view(buf)
+    let g1 = string_substring(v, 0, 100)
+    if !eq_lit(g1, "abc", 3) { return 61 }
+    free(g1)
+    if !strbuf_append(buf, "defghij") { return 62 }
+    let v2 = strbuf_terminate_view(buf)
+    let g2 = string_substring(v2, 0, 100)
+    if !eq_lit(g2, "abcdefghij", 10) { return 63 }
+    free(g2)
+    let g3 = string_substring(v, 4, 3)
+    if !eq_lit(g3, "efg", 3) { return 64 }
+    free(g3)
+    strbuf_free(buf)
+
+    // 10: large string, many offsets (cache-hit correctness at scale)
+    let big_buf = strbuf_new()
+    for i in range(0, 10000) {
+        if !strbuf_append(big_buf, "0123456789") { return 70 }
+    }
+    let big = strbuf_terminate_view(big_buf)
+    let blen = string_length(big)
+    if blen != 100000 { return 71 }
+    for k in range(0, 20000) {
+        let start = (k * 37) % (blen - 16)
+        let slice = string_substring(big, start, 16)
+        if slice[0] != big[start] { return 72 }
+        if slice[15] != big[start + 15] { return 73 }
+        if string_length(slice) != 16 { return 74 }
+        free(slice)
+    }
+    strbuf_free(big_buf)
+
+    return 0
+}

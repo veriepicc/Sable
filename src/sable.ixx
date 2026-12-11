@@ -584,7 +584,8 @@ public:
         std::vector<std::size_t> global_slot_fixups;
         std::vector<std::size_t> pfor_pool_slot_fixups;
         std::vector<std::size_t> pfor_lock_slot_fixups;
-        
+        std::vector<std::size_t> substr_cache_slot_fixups;
+
         // instruction offset -> source line mapping
         std::vector<LineMapEntry> line_map;
         
@@ -809,6 +810,7 @@ public:
             result.global_slot_fixups = codegen.global_slot_fixups();
             result.pfor_pool_slot_fixups = codegen.pfor_pool_slot_fixups();
             result.pfor_lock_slot_fixups = codegen.pfor_lock_slot_fixups();
+            result.substr_cache_slot_fixups = codegen.substr_cache_slot_fixups();
             result.needs_writable_text = codegen.has_global_slot();
             if (opts.collect_timings) {
                 append_timing(result.timings, "compiler.collect_native_metadata", elapsed_ms(native_meta_start, now()));
@@ -870,6 +872,7 @@ public:
             .global_slot_fixups = result.global_slot_fixups,
             .pfor_pool_slot_fixups = result.pfor_pool_slot_fixups,
             .pfor_lock_slot_fixups = result.pfor_lock_slot_fixups,
+            .substr_cache_slot_fixups = result.substr_cache_slot_fixups,
         });
 
         auto temp_dir = std::filesystem::temp_directory_path();
@@ -989,6 +992,7 @@ public:
             .global_slot_fixups = result.global_slot_fixups,
             .pfor_pool_slot_fixups = result.pfor_pool_slot_fixups,
             .pfor_lock_slot_fixups = result.pfor_lock_slot_fixups,
+            .substr_cache_slot_fixups = result.substr_cache_slot_fixups,
         });
 
         auto temp_dir = std::filesystem::temp_directory_path();

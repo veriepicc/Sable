@@ -494,10 +494,11 @@ public:
     }
     
     bool has_iat_fixups() const { return !iat_fixups_.empty(); }
-    bool has_global_slot() const { return has_global_slot_ || has_pfor_pool_slot_; }
+    bool has_global_slot() const { return has_global_slot_ || has_pfor_pool_slot_ || has_substr_cache_slot_; }
     const std::vector<std::size_t>& global_slot_fixups() const { return global_slot_fixups_; }
     const std::vector<std::size_t>& pfor_pool_slot_fixups() const { return pfor_pool_slot_fixups_; }
     const std::vector<std::size_t>& pfor_lock_slot_fixups() const { return pfor_lock_slot_fixups_; }
+    const std::vector<std::size_t>& substr_cache_slot_fixups() const { return substr_cache_slot_fixups_; }
     
     // return fixups using the pe named struct
     std::vector<sable::IatFixup> get_iat_fixups() const {
@@ -1254,6 +1255,12 @@ private:
     std::vector<std::size_t> global_slot_fixups_;
     std::vector<std::size_t> pfor_pool_slot_fixups_;
     std::vector<std::size_t> pfor_lock_slot_fixups_;
+    // one-entry string-length cache for string_substring clamping:
+    // in-stream block {ptr, len, tail}; backends repoint LEA sites into
+    // their data segment exactly like the pfor pool/lock slots above
+    std::size_t substr_cache_slot_ = 0;
+    bool has_substr_cache_slot_ = false;
+    std::vector<std::size_t> substr_cache_slot_fixups_;
 
     // builtin dispatch tables - lazily initialized on first generate_call
     using BuiltinHandler = std::function<bool(const ast::CallExpr&)>;
@@ -26055,6 +26062,29 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         return true;
     }
 
+    // lazily emits the 24-byte substring length-cache block {ptr,len,tail}
+    // into the code stream (skipped by a jump); LEA sites referencing it are
+    // recorded in substr_cache_slot_fixups_ so each backend can repoint them
+    // into its writable data segment (bios keeps the in-stream bytes, which
+    // sit in writable RAM there)
+    void ensure_substr_cache_slot() {
+        if (has_substr_cache_slot_) return;
+        has_substr_cache_slot_ = true;
+        std::size_t jmp_over = emit_.jmp_rel32_placeholder();
+        substr_cache_slot_ = emit_.buffer().pos();
+        emit_.buffer().emit64(0);  // cached str ptr
+        emit_.buffer().emit64(0);  // cached total length
+        emit_.buffer().emit64(0);  // cached tail: last 8 bytes (len>=8)
+        emit_.patch_jump(jmp_over);
+    }
+
+    void emit_lea_substr_cache_slot(x64::Reg dst) {
+        ensure_substr_cache_slot();
+        std::size_t site = emit_lea_rip_disp32(dst);
+        substr_cache_slot_fixups_.push_back(site);
+        patch_rel32(site, substr_cache_slot_);
+    }
+
     [[nodiscard]] bool generate_dll_string_substring(const ast::CallExpr& call) {
         // string_substring(str, start, len) -> heap-allocated substring.
         // start/len are clamped to the string bounds; null str yields "".
@@ -26079,11 +26109,66 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         // stack: [str, start, len]  (len=[rsp], start=[rsp+8], str=[rsp+16])
 
         // --- clamp start/len into bounds ---
+        // total length comes from a one-entry (ptr,len,tail) cache when the
+        // same string is seen again: a full strlen per call makes repeated
+        // substrings of a large string quadratic. validation is cheap: the
+        // cached ptr must match, the terminator must still sit at str+len,
+        // and (len>=8) the last 8 bytes must be unchanged. a miss falls
+        // back to a full scan and repopulates the cache.
+        // NOTE: growth is detected (realloc moves the ptr; an append
+        // overwrites the old terminator byte). in-place truncation (a NUL
+        // poked mid-string in the same buffer) is not detected.
         emit_.mov_load(x64::Reg::RAX, x64::Reg::RSP, 16);  // str
         emit_.test(x64::Reg::RAX, x64::Reg::RAX);
         std::size_t null_str = emit_.jcc_rel32(x64::Emitter::CC_E);
-        emit_.mov(x64::Reg::RCX, x64::Reg::RAX);
+        emit_lea_substr_cache_slot(x64::Reg::R10);  // r10 = &cache{ptr,len,tail}
+        emit_.cmp_mem(x64::Reg::RAX, x64::Reg::R10, 0);  // cached ptr vs str
+        std::size_t cache_miss = emit_.jcc_rel32(x64::Emitter::CC_NE);
+        emit_.mov_load(x64::Reg::R11, x64::Reg::R10, 8);  // cached len
+        emit_.cmp_imm(x64::Reg::R11, 0);
+        std::size_t cache_len_ok = emit_.jcc_rel32(x64::Emitter::CC_GE);
+        std::size_t cache_miss_neg = emit_.jmp_rel32_placeholder();
+        emit_.patch_jump(cache_len_ok);
+        emit_.lea_scaled(x64::Reg::RCX, x64::Reg::RAX, x64::Reg::R11, 1);  // rcx = str+len
+        emit_.buffer().emit8(0x80); emit_.buffer().emit8(0x39); emit_.buffer().emit8(0x00); // cmp byte [rcx], 0
+        std::size_t term_ok = emit_.jcc_rel32(x64::Emitter::CC_E);
+        std::size_t cache_miss_term = emit_.jmp_rel32_placeholder();
+        emit_.patch_jump(term_ok);
+        emit_.cmp_imm(x64::Reg::R11, 8);
+        std::size_t tail_skip = emit_.jcc_rel32(x64::Emitter::CC_B);  // len < 8: no tail
+        emit_.lea_scaled(x64::Reg::RCX, x64::Reg::RAX, x64::Reg::R11, 1);
+        emit_.sub_imm(x64::Reg::RCX, 8);
+        emit_.mov_load(x64::Reg::RDX, x64::Reg::RCX, 0);  // last 8 bytes
+        emit_.cmp_mem(x64::Reg::RDX, x64::Reg::R10, 16);  // vs cached tail
+        std::size_t tail_ok = emit_.jcc_rel32(x64::Emitter::CC_E);
+        std::size_t cache_miss_tail = emit_.jmp_rel32_placeholder();
+        emit_.patch_jump(tail_ok);
+        emit_.patch_jump(tail_skip);
+        emit_.mov(x64::Reg::RAX, x64::Reg::R11);  // rax = cached total length
+        std::size_t have_total = emit_.jmp_rel32_placeholder();
+        // cache miss: full scan, then repopulate the cache
+        emit_.patch_jump(cache_miss);
+        emit_.patch_jump(cache_miss_neg);
+        emit_.patch_jump(cache_miss_term);
+        emit_.patch_jump(cache_miss_tail);
+        emit_.mov_load(x64::Reg::RCX, x64::Reg::RSP, 16);  // str
         emit_inline_strlen();  // rax = total length
+        emit_lea_substr_cache_slot(x64::Reg::R10);
+        emit_.mov_load(x64::Reg::R11, x64::Reg::RSP, 16);  // str
+        emit_.mov_store(x64::Reg::R10, 8, x64::Reg::RAX);  // cache len
+        emit_.cmp_imm(x64::Reg::RAX, 8);
+        std::size_t tail_zero = emit_.jcc_rel32(x64::Emitter::CC_B);
+        emit_.lea_scaled(x64::Reg::RCX, x64::Reg::R11, x64::Reg::RAX, 1);
+        emit_.sub_imm(x64::Reg::RCX, 8);
+        emit_.mov_load(x64::Reg::RDX, x64::Reg::RCX, 0);
+        emit_.mov_store(x64::Reg::R10, 16, x64::Reg::RDX);  // cache tail (last 8 bytes)
+        std::size_t tail_stored = emit_.jmp_rel32_placeholder();
+        emit_.patch_jump(tail_zero);
+        emit_.xor_(x64::Reg::RDX, x64::Reg::RDX);
+        emit_.mov_store(x64::Reg::R10, 16, x64::Reg::RDX);
+        emit_.patch_jump(tail_stored);
+        emit_.mov_store(x64::Reg::R10, 0, x64::Reg::R11);  // cache ptr last (publishes the entry)
+        emit_.patch_jump(have_total);
 
         emit_.mov_load(x64::Reg::RDX, x64::Reg::RSP, 8);  // start
         emit_.cmp_imm(x64::Reg::RDX, 0);

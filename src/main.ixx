@@ -263,6 +263,7 @@ static GeneratedImage generate_native_image(
             .global_slot_fixups = result.global_slot_fixups,
             .pfor_pool_slot_fixups = result.pfor_pool_slot_fixups,
             .pfor_lock_slot_fixups = result.pfor_lock_slot_fixups,
+            .substr_cache_slot_fixups = result.substr_cache_slot_fixups,
         });
         if (validate) {
             img.warnings = sable::pe::PeImageGenerator::validate_pe(img.bytes);
@@ -288,6 +289,7 @@ static GeneratedImage generate_native_image(
             .global_slot_fixups = result.global_slot_fixups,
             .pfor_pool_slot_fixups = result.pfor_pool_slot_fixups,
             .pfor_lock_slot_fixups = result.pfor_lock_slot_fixups,
+            .substr_cache_slot_fixups = result.substr_cache_slot_fixups,
         });
         if (validate) {
             img.warnings = sable::elf::ElfImageGenerator::validate_elf(img.bytes);
@@ -311,6 +313,7 @@ static GeneratedImage generate_native_image(
             .global_slot_fixups = result.global_slot_fixups,
             .pfor_pool_slot_fixups = result.pfor_pool_slot_fixups,
             .pfor_lock_slot_fixups = result.pfor_lock_slot_fixups,
+            .substr_cache_slot_fixups = result.substr_cache_slot_fixups,
         });
         if (validate) {
             img.warnings = sable::uefi::UefiImageGenerator::validate_uefi(img.bytes);

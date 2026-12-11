@@ -201,6 +201,7 @@ struct GenerateConfig {
     std::vector<std::size_t> global_slot_fixups;
     std::vector<std::size_t> pfor_pool_slot_fixups;
     std::vector<std::size_t> pfor_lock_slot_fixups;
+    std::vector<std::size_t> substr_cache_slot_fixups;
 };
 
 // shared low-level emitter helpers for uefi & bios freestanding backends
@@ -335,15 +336,20 @@ public:
     static constexpr std::size_t RT_SHIMS_SIZE = 0x280;
 
     // .data layout:
-    // [0x000..0x0ff] 32 x 8-byte freestanding runtime pointers (populated rip-relatively at efimain)
-    // [0x100] efi_handle imagehandle
-    // [0x108] efi_system_table* systemtable
-    static constexpr std::size_t DATA_IMAGE_HANDLE_OFF = 0x100;
-    static constexpr std::size_t DATA_SYSTEM_TABLE_OFF = 0x108;
+    // [0x000..] iat_idx::Count x 8-byte freestanding runtime pointers (populated
+    // rip-relatively at efimain); the fixed cells below must sit AFTER the
+    // table -- when the IAT grew past 32 entries they overlapped slots
+    // 32..34 and the system-table pointer was clobbered by a shim address
+    // [IAT] efi_handle imagehandle
+    // [IAT+8] efi_system_table* systemtable
+    static constexpr std::size_t DATA_IMAGE_HANDLE_OFF = iat_idx::Count * 8;
+    static constexpr std::size_t DATA_SYSTEM_TABLE_OFF = DATA_IMAGE_HANDLE_OFF + 8;
     // codegen slots relocated here from the code stream (8 bytes each)
-    static constexpr std::size_t DATA_GLOBAL_SLOT_OFF = 0x110;
+    static constexpr std::size_t DATA_GLOBAL_SLOT_OFF = DATA_SYSTEM_TABLE_OFF + 8;
     static constexpr std::size_t DATA_PFOR_POOL_SLOT_OFF = DATA_GLOBAL_SLOT_OFF + 8;
     static constexpr std::size_t DATA_PFOR_LOCK_SLOT_OFF = DATA_PFOR_POOL_SLOT_OFF + 8;
+    // 24-byte string_substring length cache block {ptr,len,tail} (fits DATA_RAW_SIZE)
+    static constexpr std::size_t DATA_SUBSTR_CACHE_OFF = DATA_PFOR_LOCK_SLOT_OFF + 8;
     static constexpr std::size_t DATA_RAW_SIZE = 0x200;
 
     struct Layout {
@@ -404,6 +410,7 @@ public:
         patch_slot_sites(cfg.global_slot_fixups, DATA_GLOBAL_SLOT_OFF, "UEFI global slot fixup");
         patch_slot_sites(cfg.pfor_pool_slot_fixups, DATA_PFOR_POOL_SLOT_OFF, "UEFI pfor pool slot fixup");
         patch_slot_sites(cfg.pfor_lock_slot_fixups, DATA_PFOR_LOCK_SLOT_OFF, "UEFI pfor lock slot fixup");
+        patch_slot_sites(cfg.substr_cache_slot_fixups, DATA_SUBSTR_CACHE_OFF, "UEFI substr cache slot fixup");
 
         auto text = build_code(user_code, cfg.main_offset, data_rva, layout);
         std::size_t text_file_sz = detail::align_up(text.size(), FILE_ALIGN);
@@ -1025,8 +1032,11 @@ private:
     ) {
         std::vector<std::uint8_t> code;
         std::size_t user_code_offset = layout.startup_code_size;
-        std::size_t heap_cur_off = data_off + 0x100;
-        std::size_t vga_pos_off = data_off + 0x108;
+        // heap cursor / vga cursor sit after the runtime pointer table
+        // (iat_idx::Count slots); at fixed +0x100/+0x108 they overlapped
+        // shim slots 32/33 once the table grew past 32 entries
+        std::size_t heap_cur_off = data_off + iat_idx::Count * 8;
+        std::size_t vga_pos_off = heap_cur_off + 8;
 
         // 64-bit entry at 0x7e00 (offset 0)
         // reload data segments (0x10) and set 64-bit stack at 0x90000

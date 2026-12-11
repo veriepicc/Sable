@@ -246,6 +246,7 @@ struct GenerateConfig {
     std::vector<std::size_t> global_slot_fixups;
     std::vector<std::size_t> pfor_pool_slot_fixups;
     std::vector<std::size_t> pfor_lock_slot_fixups;
+    std::vector<std::size_t> substr_cache_slot_fixups;
 };
 
 class PeImageGenerator {
@@ -396,6 +397,7 @@ public:
         // bytes stay as dead padding so .text needs no MEM_WRITE
         const std::size_t slots_base = imports.iat_data.size() + 0x100 + layout.data_extra;
         const std::size_t slots_bytes =
+            !cfg.substr_cache_slot_fixups.empty() ? 48 :
             (!cfg.global_slot_fixups.empty() || !cfg.pfor_pool_slot_fixups.empty() ||
              !cfg.pfor_lock_slot_fixups.empty()) ? 24 : 0;
         auto patch_slot_sites = [&](const std::vector<std::size_t>& sites, std::size_t off, const char* label) {
@@ -416,6 +418,7 @@ public:
         patch_slot_sites(cfg.global_slot_fixups, 0, "PE global slot fixup");
         patch_slot_sites(cfg.pfor_pool_slot_fixups, 8, "PE pfor pool slot fixup");
         patch_slot_sites(cfg.pfor_lock_slot_fixups, 16, "PE pfor lock slot fixup");
+        patch_slot_sites(cfg.substr_cache_slot_fixups, 24, "PE substr cache slot fixup");
 
         auto text = build_code(
             user_code,
