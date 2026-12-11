@@ -629,6 +629,17 @@ public:
         }
     }
 
+    // 32-bit form of and_imm: no REX.W, so the result zero-extends and the
+    // immediate is a plain unsigned 32-bit mask. the 64-bit form
+    // sign-extends a negative imm32, which poisons mask-and-compare
+    // checks against masks with bit 31 set (e.g. CPUID leaf7 masks).
+    void and_imm32(Reg dst, std::int32_t imm) {
+        buf_.emit8(rex(false, Reg::RAX, dst));
+        buf_.emit8(0x81);
+        buf_.emit8(modrm(0b11, Reg(4), dst));
+        buf_.emit32(static_cast<std::uint32_t>(imm));
+    }
+
     void or_(Reg dst, Reg src) {
         buf_.emit8(rex(true, src, dst));
         buf_.emit8(0x09);
@@ -905,6 +916,15 @@ public:
             buf_.emit8(modrm(0b11, Reg(7), dst));
             buf_.emit32(static_cast<std::uint32_t>(imm));
         }
+    }
+
+    // 32-bit form of cmp_imm (see and_imm32): compares the low 32 bits
+    // against the immediate as an unsigned 32-bit value
+    void cmp_imm32(Reg dst, std::int32_t imm) {
+        buf_.emit8(rex(false, Reg::RAX, dst));
+        buf_.emit8(0x81);
+        buf_.emit8(modrm(0b11, Reg(7), dst));
+        buf_.emit32(static_cast<std::uint32_t>(imm));
     }
 
     void cmp_mem_imm(Reg base, std::int32_t offset, std::int32_t imm) {

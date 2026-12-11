@@ -27751,23 +27751,23 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         emit_cpuid();
 
         emit_.mov(x64::Reg::R10, x64::Reg::RCX);
-        emit_.and_imm(x64::Reg::R10, 0x18000000);
-        emit_.cmp_imm(x64::Reg::R10, 0x18000000);
+        emit_.and_imm32(x64::Reg::R10, 0x18000000);
+        emit_.cmp_imm32(x64::Reg::R10, 0x18000000);
         std::size_t missing_avx = emit_.jcc_rel32(x64::Emitter::CC_NE);
 
         emit_.xor_32(x64::Reg::ECX, x64::Reg::ECX);
         emit_xgetbv();
         emit_.mov(x64::Reg::R10, x64::Reg::RAX);
-        emit_.and_imm(x64::Reg::R10, xcr0_mask);
-        emit_.cmp_imm(x64::Reg::R10, xcr0_mask);
+        emit_.and_imm32(x64::Reg::R10, xcr0_mask);
+        emit_.cmp_imm32(x64::Reg::R10, xcr0_mask);
         std::size_t missing_xstate = emit_.jcc_rel32(x64::Emitter::CC_NE);
 
         emit_.mov_imm32(x64::Reg::EAX, 7);
         emit_.xor_32(x64::Reg::ECX, x64::Reg::ECX);
         emit_cpuid();
         emit_.mov(x64::Reg::R10, x64::Reg::RBX);
-        emit_.and_imm(x64::Reg::R10, leaf7_ebx_mask);
-        emit_.cmp_imm(x64::Reg::R10, leaf7_ebx_mask);
+        emit_.and_imm32(x64::Reg::R10, leaf7_ebx_mask);
+        emit_.cmp_imm32(x64::Reg::R10, leaf7_ebx_mask);
         std::size_t missing_leaf7 = emit_.jcc_rel32(x64::Emitter::CC_NE);
 
         emit_.mov_imm32(x64::Reg::EAX, 1);
