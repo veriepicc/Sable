@@ -133,7 +133,9 @@ function int assign_cond() {
 }
 
 function int returns_void() {
-    let ignored = produce(1)      // void-value-used
+    // consuming a void call's result used to be only a warning
+    // (void-value-used); it is a hard error now, see invalid_void_value_assign
+    produce(1)
     return 0
 }
 

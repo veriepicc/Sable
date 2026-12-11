@@ -1,0 +1,5 @@
+// an unused let's initializer must still be validated
+fn main() -> int {
+    let s = undefined_name_xyz
+    return 0
+}

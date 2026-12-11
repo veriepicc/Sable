@@ -4319,6 +4319,11 @@ private:
                     if (!checked_global_offset(name, gv.offset, global_offset)) return;
                     emit_.mov_store(x64::Reg::RAX, global_offset, x64::Reg::RCX);
                 } else if (gv.init) {
+                    if (!gv.init->is<ast::ArrayExpr>() &&
+                        !check_value_assignable(gv.type, *gv.init,
+                                                std::format("initializer for global '{}'", name))) {
+                        return;
+                    }
                     // evaluate initializer -> RAX (preserve element type for typed array literals)
                     bool init_ok = false;
                     if (gv.init->is<ast::ArrayExpr>()) {
@@ -4535,6 +4540,13 @@ private:
                 return false;
             }
             if (!suite_guarantees_return(method.body)) {
+                if (!method.infer_return_type && has_current_function_return_type_ && !current_function_return_type_.is_void()) {
+                    error(std::format("method '{}' may complete without returning a value; add a return statement on every path", mangled_name));
+                    function_root_scope_ = prev_method_root;
+                    has_current_function_return_type_ = false;
+                    pop_scope();
+                    return false;
+                }
                 if (!emit_defers_for_scope(current_scope_)) {
                     function_root_scope_ = prev_method_root;
                     has_current_function_return_type_ = false;
@@ -6192,6 +6204,29 @@ private:
         }
 
         if (!suite_guarantees_return(body)) {
+            if (!fn.infer_return_type && !info.return_type.is_void()) {
+                error(std::format("function '{}' may complete without returning a value; add a return statement on every path", fn.name));
+                emit_.set_loop_const_regs({});
+                pending_named_register_bindings_.clear();
+                register_bindings_.clear();
+                current_function_saved_regs_.clear();
+                xmm_bindings_.clear();
+                call_free_loop_depth_ = 0;
+                call_free_while_depth_ = 0;
+                call_free_loop_addr_taken_.clear();
+                loop_reg_elided_syms_.clear();
+                threaded_switch_ctx_.reset();
+                threaded_jt_r9_active_ = false;
+                has_current_function_return_type_ = false;
+                if (pushed_function_bound_elision) {
+                    bound_stack_elision_names_.pop_back();
+                }
+                pop_scope();
+                function_root_scope_ = prev_fn_root;
+                loop_defer_roots_ = std::move(prev_loop_defer_roots);
+                switch_defer_roots_ = std::move(prev_switch_defer_roots);
+                return false;
+            }
             if (!emit_defers_for_scope(current_scope_)) {
                 pop_scope();
                 function_root_scope_ = prev_fn_root;
@@ -7271,6 +7306,16 @@ private:
                         if (auto t = arg_type(1); t && t->is_float()) return t;
                         return Type::make_primitive(PrimitiveType::I64);
                     }
+                    if (name == "malloc" || name == "array_new" || name == "new_array" ||
+                        name == "buffer_new" || name == "load_library" || name == "get_proc" ||
+                        name == "get_module" || name == "get_current_process" || name == "virtual_alloc") {
+                        return Type::make_primitive(PrimitiveType::Ptr);
+                    }
+                    if (name == "string_substring" || name == "substr" ||
+                        name == "make_string" || name == "string_append" || name == "concat" ||
+                        name == "int_to_string" || name == "uint_to_string" || name == "itoa") {
+                        return Type::make_primitive(PrimitiveType::Str);
+                    }
                 }
                 return std::nullopt;
             },
@@ -7458,6 +7503,157 @@ private:
     void emit_cvt_xmm0_to_f32bits_rax() {
         emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x5A); emit_.buffer().emit8(0xC0);  // cvtsd2ss xmm0, xmm0
         emit_.buffer().emit8(0x66); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x7E); emit_.buffer().emit8(0xC0);  // movd rax, xmm0
+    }
+
+    // ---- boundary type safety ----
+    // Sable intentionally lets pointer-family values (raw ptr, *T, str, arrays,
+    // fn values) flow into each other's slots, and integers/bools/chars mix
+    // freely. What it must not do is silently reinterpret bits across the
+    // numeric/float/pointer/stack-struct boundaries: a str returned as int, a
+    // struct passed as int, a float returned as int, or a void call used as a
+    // value all used to compile and leak garbage. check_value_assignable is the
+    // single gate for returns, typed lets, assignments, call arguments, struct
+    // fields, array elements, and global initializers. Unknown (uninferable)
+    // types pass: only provable mismatches are rejected.
+    enum class TypeSafetyCat { Void, Bool, Int, Float, PtrFam, Func, NamedOther, Unknown };
+
+    [[nodiscard]] static TypeSafetyCat type_safety_cat(const Type& t) {
+        if (auto* prim = std::get_if<PrimitiveType>(&t.kind)) {
+            switch (*prim) {
+                case PrimitiveType::Void: return TypeSafetyCat::Void;
+                case PrimitiveType::Bool: return TypeSafetyCat::Bool;
+                case PrimitiveType::F32:
+                case PrimitiveType::F64: return TypeSafetyCat::Float;
+                case PrimitiveType::Ptr:
+                case PrimitiveType::Str: return TypeSafetyCat::PtrFam;
+                case PrimitiveType::Char: return TypeSafetyCat::Int;
+                default: return TypeSafetyCat::Int;
+            }
+        }
+        if (std::holds_alternative<PointerType>(t.kind) || std::holds_alternative<ArrayType>(t.kind)) {
+            return TypeSafetyCat::PtrFam;
+        }
+        if (std::holds_alternative<FunctionType>(t.kind)) {
+            return TypeSafetyCat::Func;
+        }
+        if (std::holds_alternative<std::string>(t.kind)) {
+            return TypeSafetyCat::NamedOther;
+        }
+        return TypeSafetyCat::Unknown;
+    }
+
+    [[nodiscard]] static bool expr_is_zero_literal(const ast::Expr& e) {
+        if (auto* lit = std::get_if<ast::LiteralExpr>(&e.kind)) {
+            if (auto* iv = std::get_if<std::int64_t>(&lit->value)) return *iv == 0;
+            if (auto* uv = std::get_if<std::uint64_t>(&lit->value)) return *uv == 0;
+        }
+        return false;
+    }
+
+    [[nodiscard]] std::optional<std::string> type_struct_identity(const Type& t) {
+        if (auto* st = std::get_if<StructType>(&t.kind)) {
+            return resolve_type_name(st->name);
+        }
+        if (auto sn = get_struct_name(t); sn && structs_.contains(*sn)) {
+            return sn;
+        }
+        return std::nullopt;
+    }
+
+    [[nodiscard]] bool types_assignment_compatible(const Type& raw_target, const Type& raw_source,
+                                                   const ast::Expr* source_expr) {
+        auto ct = canonicalize_type(raw_target);
+        auto cs = canonicalize_type(raw_source);
+        const Type& target = ct ? *ct : raw_target;
+        const Type& source = cs ? *cs : raw_source;
+
+        if (source.is_void() || target.is_void()) return false;
+        if (source_expr && expr_is_zero_literal(*source_expr)) return true;  // null/zero default
+        if (types_equal(target, source)) return true;
+
+        // struct handles: only the same struct (by value or by pointer), or a raw
+        // pointer view. a different struct, an int, a str, or a float is garbage.
+        auto tstruct = type_struct_identity(target);
+        auto sstruct = type_struct_identity(source);
+        if (tstruct || sstruct) {
+            if (tstruct && sstruct) return *tstruct == *sstruct;
+            const Type& other = tstruct ? source : target;
+            const std::string& sname = tstruct ? *tstruct : *sstruct;
+            if (auto* prim = std::get_if<PrimitiveType>(&other.kind);
+                prim && *prim == PrimitiveType::Ptr) {
+                return true;
+            }
+            if (auto oid = type_struct_identity(other); oid && *oid == sname) return true;
+            return false;
+        }
+
+        const TypeSafetyCat tcat = type_safety_cat(target);
+        const TypeSafetyCat scat = type_safety_cat(source);
+
+        // unresolved named types (enum names and leftovers): compatible with
+        // integer/bool/pointer-family values, never with floats.
+        if (tcat == TypeSafetyCat::NamedOther || scat == TypeSafetyCat::NamedOther) {
+            const TypeSafetyCat other = (tcat == TypeSafetyCat::NamedOther) ? scat : tcat;
+            return other == TypeSafetyCat::Int || other == TypeSafetyCat::Bool ||
+                   other == TypeSafetyCat::PtrFam || other == TypeSafetyCat::Func ||
+                   other == TypeSafetyCat::NamedOther;
+        }
+
+        const bool t_intlike = tcat == TypeSafetyCat::Int || tcat == TypeSafetyCat::Bool;
+        const bool s_intlike = scat == TypeSafetyCat::Int || scat == TypeSafetyCat::Bool;
+        if (t_intlike && s_intlike) return true;
+        if (tcat == TypeSafetyCat::Float &&
+            (scat == TypeSafetyCat::Float || s_intlike)) {
+            return true;  // float target accepts numeric promotion
+        }
+        if (tcat == TypeSafetyCat::Bool && scat == TypeSafetyCat::Float) return true;
+        // a raw `ptr` handle in an integer slot (and vice versa) is the classic
+        // FFI idiom (mem.write(addr, handle)); typed pointers and strings are
+        // not handles, so those still reject.
+        if (t_intlike && scat == TypeSafetyCat::PtrFam) {
+            if (auto* prim = std::get_if<PrimitiveType>(&source.kind);
+                prim && *prim == PrimitiveType::Ptr) {
+                return true;
+            }
+        }
+        if (s_intlike && tcat == TypeSafetyCat::PtrFam) {
+            if (auto* prim = std::get_if<PrimitiveType>(&target.kind);
+                prim && *prim == PrimitiveType::Ptr) {
+                return true;
+            }
+        }
+        if (tcat == TypeSafetyCat::PtrFam && scat == TypeSafetyCat::PtrFam) return true;
+        if (tcat == TypeSafetyCat::Func && scat == TypeSafetyCat::Func) return true;
+        if (scat == TypeSafetyCat::Func && tcat == TypeSafetyCat::PtrFam) return true;
+        if (tcat == TypeSafetyCat::Func && scat == TypeSafetyCat::PtrFam) return true;
+        return false;
+    }
+
+    [[nodiscard]] bool check_value_assignable(const Type& target, const ast::Expr& expr,
+                                              std::string_view context) {
+        auto inferred = infer_expr_type(expr);
+        if (!inferred) return true;
+        auto cs = canonicalize_type(*inferred);
+        const Type& source = cs ? *cs : *inferred;
+        if (source.is_void()) {
+            error(std::format("void value used where a value is required ({})", context));
+            return false;
+        }
+        auto ct = canonicalize_type(target);
+        const Type& eff_target = ct ? *ct : target;
+        if (!types_assignment_compatible(target, *inferred, &expr)) {
+            error(std::format("type mismatch: cannot use '{}' where '{}' is required ({})",
+                              type_display_name(source), type_display_name(eff_target), context));
+            return false;
+        }
+        return true;
+    }
+
+    [[nodiscard]] bool expr_is_known_void(const ast::Expr& e) {
+        auto t = infer_expr_type(e);
+        if (!t) return false;
+        auto c = canonicalize_type(*t);
+        return (c ? *c : *t).is_void();
     }
 
     void emit_movq_xmm_from_gp(std::uint8_t xmm_idx, x64::Reg reg) {
@@ -8337,6 +8533,10 @@ private:
     [[nodiscard]] bool emit_let_init(const ast::LetStmt& let, const Symbol& sym) {
         if (!let.init) {
             return true;
+        }
+        if (!check_value_assignable(sym.type, *let.init,
+                                    std::format("initializer for variable '{}'", let.name))) {
+            return false;
         }
         if (let.init->is<ast::StructExpr>()) {
             if (auto it = stack_struct_locals_.find(&sym); it != stack_struct_locals_.end()) {
@@ -9476,9 +9676,14 @@ private:
         std::unordered_map<std::size_t, std::vector<std::string>> inline_call_reg_expirations;
         std::unordered_set<std::string> active_inline_safe_call_reg_lets;
         for (std::size_t i = start_index; i < stmts.size(); ++i) {
-            if (skip_pfor_stmts.contains(i) || can_skip_stmt(stmts, i)) {
+            if (skip_pfor_stmts.contains(i)) {
                 continue;
             }
+            // deliberately no can_skip_stmt elision here: skipping unused lets
+            // also skipped validation, so `let s = undefined_name` (or "a" + 1)
+            // compiled silently while the used form correctly errored. the
+            // initializer is side-effect-free by construction, so generating it
+            // and discarding the value keeps validation identical either way.
 
             if (const auto* let = std::get_if<ast::LetStmt>(&stmts[i]->kind)) {
                 if (auto plan = plan_private_buffer(*let, stmts, i, skip_pfor_stmts, fused_pfor_maps)) {
@@ -10393,6 +10598,10 @@ private:
     }
 
     [[nodiscard]] bool generate_switch(const ast::SwitchStmt& switch_stmt) {
+        if (expr_is_known_void(*switch_stmt.subject)) {
+            error("void value used where a value is required (switch subject)");
+            return false;
+        }
         auto subject_type_opt = infer_expr_type(*switch_stmt.subject);
         bool subject_is_str = subject_type_opt && is_str_type(*subject_type_opt);
         if (subject_type_opt && subject_type_opt->is_float()) {
@@ -10780,7 +10989,10 @@ private:
                 return true;
             },
             [&](const ast::BlockStmt& s) -> bool {
-                return !s.block.stmts.empty() && stmt_guarantees_return(*s.block.stmts.back());
+                for (const auto& inner : s.block.stmts) {
+                    if (stmt_guarantees_return(*inner)) return true;
+                }
+                return false;
             },
             [&](const ast::IfStmt& s) -> bool {
                 return !s.then_block.empty() &&
@@ -10807,7 +11019,10 @@ private:
     }
 
     [[nodiscard]] static bool suite_guarantees_return(const ast::StmtSuite& suite) {
-        return !suite.empty() && stmt_guarantees_return(*suite.back());
+        for (const auto& stmt : suite) {
+            if (stmt_guarantees_return(*stmt)) return true;
+        }
+        return false;
     }
 
     [[nodiscard]] bool has_active_defers_to_function_root() const {
@@ -10873,6 +11088,11 @@ private:
                     }
                 } else if (auto rt = infer_expr_type(*ret.value); rt && rt->is_void()) {
                     error("cannot return the result of a void call");
+                    return false;
+                }
+            }
+            if (has_current_function_return_type_ && !current_function_return_type_.is_void()) {
+                if (!check_value_assignable(current_function_return_type_, *ret.value, "return statement")) {
                     return false;
                 }
             }
@@ -13584,6 +13804,10 @@ emit_.vmovdqu32_zmm_load(*zmm, x64::Reg::R10);
     }
 
     [[nodiscard]] bool generate_if(const ast::IfStmt& if_stmt) {
+        if (expr_is_known_void(*if_stmt.condition)) {
+            error("void value used where a value is required (if condition)");
+            return false;
+        }
         struct IfEqChainArm {
             std::int64_t value = 0;
             const ast::StmtSuite* body = nullptr;
@@ -14937,6 +15161,10 @@ emit_.vmovdqu32_zmm_load(*zmm, x64::Reg::R10);
     }
 
     [[nodiscard]] bool generate_while(const ast::WhileStmt& while_stmt, bool allow_null_hoist = true) {
+        if (expr_is_known_void(*while_stmt.condition)) {
+            error("void value used where a value is required (while condition)");
+            return false;
+        }
         if (try_generate_while_byte_match_scan(while_stmt)) {
             return true;
         }
@@ -15931,6 +16159,10 @@ emit_.vmovdqu32_zmm_load(*zmm, x64::Reg::R10);
     }
 
     [[nodiscard]] bool generate_for(const ast::ForStmt& for_stmt) {
+        if (expr_is_known_void(*for_stmt.iterable)) {
+            error("void value used where a value is required (for iterable)");
+            return false;
+        }
         if (!for_stmt.iterable->is<ast::CallExpr>() ||
             !for_stmt.iterable->as<ast::CallExpr>().callee->is<ast::IdentExpr>() ||
             for_stmt.iterable->as<ast::CallExpr>().callee->as<ast::IdentExpr>().name != "range") {
@@ -18277,6 +18509,42 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
     }
 
     [[nodiscard]] bool generate_expr(const ast::Expr& expr) {
+        {
+            auto reject_void_operand = [&](const ast::Expr& child, const char* what) -> bool {
+                if (expr_is_known_void(child)) {
+                    error(std::format("void value used where a value is required ({})", what));
+                    return false;
+                }
+                return true;
+            };
+            const bool operands_ok = std::visit(overloaded{
+                [&](const ast::BinaryExpr& e) {
+                    return reject_void_operand(*e.lhs, "binary operand") &&
+                           reject_void_operand(*e.rhs, "binary operand");
+                },
+                [&](const ast::UnaryExpr& e) {
+                    return reject_void_operand(*e.operand, "unary operand");
+                },
+                [&](const ast::CallExpr& e) {
+                    for (const auto& arg : e.args) {
+                        if (!reject_void_operand(*arg, "call argument")) return false;
+                    }
+                    return true;
+                },
+                [&](const ast::IndexExpr& e) {
+                    return reject_void_operand(*e.base, "index base") &&
+                           reject_void_operand(*e.index, "index");
+                },
+                [&](const ast::FieldExpr& e) {
+                    return reject_void_operand(*e.base, "field access");
+                },
+                [&](const ast::CastExpr& e) {
+                    return reject_void_operand(*e.expr, "cast operand");
+                },
+                [&](const auto&) { return true; }
+            }, expr.kind);
+            if (!operands_ok) return false;
+        }
         return std::visit(overloaded{
             [&](const ast::LiteralExpr& e) { return generate_literal(e); },
             [&](const ast::IdentExpr& e)   { return generate_ident(e); },
@@ -18540,7 +18808,7 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
     [[nodiscard]] bool check_struct_literal_fields(const ast::StructExpr& lit,
                                                    const StructInfo& info) {
         std::unordered_set<std::string> provided;
-        for (const auto& [field_name, _v] : lit.fields) {
+        for (const auto& [field_name, value_expr] : lit.fields) {
             if (!info.get_field_offset(field_name)) {
                 error(std::format("struct '{}' has no field '{}'", lit.name, field_name));
                 return false;
@@ -18549,6 +18817,15 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
                 error(std::format("struct literal for '{}' sets field '{}' more than once",
                                   lit.name, field_name));
                 return false;
+            }
+            for (const auto& [fname, ftype] : info.fields) {
+                if (fname == field_name) {
+                    if (!check_value_assignable(ftype, *value_expr,
+                                                std::format("field '{}' of struct '{}'", field_name, lit.name))) {
+                        return false;
+                    }
+                    break;
+                }
             }
         }
         for (const auto& [fname, _t] : info.fields) {
@@ -18684,7 +18961,27 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
             elem_ty = resolved_elem ? &*resolved_elem : expected_elem_type;
         }
 
+        std::optional<Type> inferred_elem_type;
         for (std::size_t i = 0; i < arr.elements.size(); ++i) {
+            {
+                std::optional<Type> expected_elem;
+                if (elem_ty) {
+                    expected_elem = elem_ty->clone();
+                } else if (inferred_elem_type) {
+                    expected_elem = inferred_elem_type->clone();
+                }
+                if (expected_elem &&
+                    !check_value_assignable(*expected_elem, *arr.elements[i], "array element")) {
+                    emit_.pop(x64::Reg::RAX);
+                    return false;
+                }
+                if (!elem_ty && !inferred_elem_type) {
+                    if (auto et = infer_expr_type(*arr.elements[i])) {
+                        auto et_c = canonicalize_type(*et);
+                        inferred_elem_type = et_c ? std::move(*et_c) : std::move(*et);
+                    }
+                }
+            }
             bool elem_ok = false;
             if (elem_ty && arr.elements[i]->is<ast::ArrayExpr>()) {
                 if (auto* inner_arr = std::get_if<ArrayType>(&elem_ty->kind); inner_arr && inner_arr->element) {
@@ -19065,18 +19362,24 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
                 stride = 1;
                 is_typed_raw = true;
             } else {
-                // indexing a float / void / bool: never a pointer or a handle, so
-                // this can only misbehave. (plain integers are left permissive:
-                // builtins like array_new return a raw i64 handle that IS indexable)
-                if (final_base.is_float() || final_base.is_void() ||
-                    std::holds_alternative<StructType>(final_base.kind)) {
+                // indexing a number/bool/float/void/fn/struct value can only
+                // dereference garbage. Raw handles are fine: malloc/array_new
+                // and friends infer as Ptr, and *T/[T]/str are handled above.
+                bool is_named_struct = false;
+                if (auto sn = get_struct_name(final_base); sn && structs_.contains(*sn)) {
+                    is_named_struct = true;
+                }
+                bool is_char = false;
+                if (auto* prim = std::get_if<PrimitiveType>(&final_base.kind);
+                    prim && *prim == PrimitiveType::Char) {
+                    is_char = true;
+                }
+                if (final_base.is_float() || final_base.is_void() || final_base.is_integer() ||
+                    is_bool_type(final_base) || is_char || is_named_struct ||
+                    std::holds_alternative<StructType>(final_base.kind) ||
+                    std::holds_alternative<FunctionType>(final_base.kind)) {
                     error(std::format("cannot index a value of type '{}'; an array, pointer, or string is required",
                                       type_display_name(final_base)));
-                    return false;
-                }
-                if (auto* prim = std::get_if<PrimitiveType>(&final_base.kind);
-                    prim && *prim == PrimitiveType::Bool) {
-                    error("cannot index a bool value; an array, pointer, or string is required");
                     return false;
                 }
             }
@@ -20085,6 +20388,36 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         if (auto overwrite = describe_owned_local_overwrite(bin)) {
             error(*overwrite);
             return false;
+        }
+
+        // boundary check before any fast path stores the rhs bits blindly
+        if (bin.op == ast::BinaryExpr::Op::Assign) {
+            std::optional<Type> assign_target;
+            std::string assign_ctx = "assignment";
+            if (bin.lhs->is<ast::IdentExpr>() && current_scope_) {
+                const auto& lname = bin.lhs->as<ast::IdentExpr>().name;
+                if (Symbol* lsym = current_scope_->lookup(lname)) {
+                    assign_target = lsym->type.clone();
+                    assign_ctx = std::format("assignment to '{}'", lname);
+                } else if (auto git = globals_.find(lname); git != globals_.end()) {
+                    assign_target = git->second.type.clone();
+                    assign_ctx = std::format("assignment to '{}'", lname);
+                }
+            }
+            if (!assign_target) {
+                assign_target = infer_expr_type(*bin.lhs);
+            }
+            if (assign_target &&
+                !check_value_assignable(*assign_target, *bin.rhs, assign_ctx)) {
+                return false;
+            }
+        } else if (auto rhs_t = infer_expr_type(*bin.rhs)) {
+            auto rhs_c = canonicalize_type(*rhs_t);
+            const Type& eff_rhs = rhs_c ? *rhs_c : *rhs_t;
+            if (eff_rhs.is_void()) {
+                error("void value used where a value is required (compound assignment)");
+                return false;
+            }
         }
 
         // Fast path: direct XMM assignment to an XMM-bound f64 local
@@ -21861,6 +22194,22 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
             case Op::PostDec: {
                 bool is_pre = (un.op == Op::PreInc || un.op == Op::PreDec);
                 bool is_inc = (un.op == Op::PreInc || un.op == Op::PostInc);
+                if (auto ot = infer_expr_type(*un.operand)) {
+                    auto oc = canonicalize_type(*ot);
+                    const Type& eff_ot = oc ? *oc : *ot;
+                    bool operand_ok = eff_ot.is_integer() || eff_ot.is_float() ||
+                                      std::holds_alternative<PointerType>(eff_ot.kind) ||
+                                      std::holds_alternative<ArrayType>(eff_ot.kind);
+                    if (auto* prim = std::get_if<PrimitiveType>(&eff_ot.kind);
+                        prim && (*prim == PrimitiveType::Ptr || *prim == PrimitiveType::Char)) {
+                        operand_ok = true;
+                    }
+                    if (!operand_ok) {
+                        error(std::format("operator '{}' requires a numeric or pointer operand, not '{}'",
+                                          is_inc ? "++" : "--", type_display_name(eff_ot)));
+                        return false;
+                    }
+                }
                 if (un.operand->is<ast::IdentExpr>()) {
                     const auto& ident = un.operand->as<ast::IdentExpr>();
                     Symbol* sym = current_scope_->lookup(ident.name);
@@ -22105,6 +22454,22 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         if (it == functions_.end()) {
             error_undefined_name("function", resolved_target, collect_function_name_candidates());
             return false;
+        }
+
+        // check arguments against declared parameter types before any inline
+        // shortcut can bypass the normal call path. extern (FFI) functions are
+        // inherently unsafe by declaration and keep the old loose behaviour;
+        // void-typed params are the unannotated-parameter marker and pass.
+        if (!it->second.is_extern && call.args.size() == it->second.param_types.size()) {
+            for (std::size_t i = 0; i < call.args.size(); ++i) {
+                auto pt = canonicalize_type(it->second.param_types[i]);
+                const Type& eff_pt = pt ? *pt : it->second.param_types[i];
+                if (eff_pt.is_void()) continue;
+                if (!check_value_assignable(it->second.param_types[i], *call.args[i],
+                                            std::format("argument {} to function '{}'", i + 1, resolved_target))) {
+                    return false;
+                }
+            }
         }
 
         // warn when a string literal is passed to a parameter the callee frees:
@@ -23203,6 +23568,12 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
             error(std::format("function pointer expected {} args but got {}", fn_type.params.size(), call.args.size()));
             return false;
         }
+        for (std::size_t i = 0; i < call.args.size(); ++i) {
+            if (!check_value_assignable(*fn_type.params[i], *call.args[i],
+                                        "function pointer argument")) {
+                return false;
+            }
+        }
 
         std::size_t nargs = call.args.size();
         std::size_t reg_args = nargs < 4 ? nargs : 4;
@@ -23307,6 +23678,15 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
                               fn_it->second.param_types.size() > 0 ? fn_it->second.param_types.size() - 1 : 0,
                               call.args.size()));
             return false;
+        }
+        for (std::size_t i = 0; i < call.args.size(); ++i) {
+            auto pt = canonicalize_type(fn_it->second.param_types[i + 1]);
+            const Type& eff_pt = pt ? *pt : fn_it->second.param_types[i + 1];
+            if (eff_pt.is_void()) continue;
+            if (!check_value_assignable(fn_it->second.param_types[i + 1], *call.args[i],
+                                        std::format("argument {} to method '{}'", i + 1, mangled_name))) {
+                return false;
+            }
         }
         
         // push self first using the normal value path so bound regs and stack structs work too
@@ -23414,6 +23794,30 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         if (auto callee_type = infer_expr_type(*call.callee)) {
             if (auto* fn = std::get_if<FunctionType>(&callee_type->kind)) {
                 return generate_indirect_call(call, *fn);
+            }
+        }
+
+        if (call.callee->is<ast::IdentExpr>()) {
+            const auto& callee_name = call.callee->as<ast::IdentExpr>().name;
+            const bool value_bound =
+                (current_scope_ && (current_scope_->lookup(callee_name) ||
+                                    current_scope_->lookup_inline(callee_name))) ||
+                globals_.contains(callee_name);
+            if (value_bound) {
+                if (auto ct = infer_expr_type(*call.callee)) {
+                    auto cc = canonicalize_type(*ct);
+                    const Type& eff_ct = cc ? *cc : *ct;
+                    const bool is_fn_type = std::holds_alternative<FunctionType>(eff_ct.kind);
+                    bool is_raw_ptr = false;
+                    if (auto* prim = std::get_if<PrimitiveType>(&eff_ct.kind);
+                        prim && *prim == PrimitiveType::Ptr) {
+                        is_raw_ptr = true;
+                    }
+                    if (!is_fn_type && !is_raw_ptr) {
+                        error(std::format("'{}' is a variable, not a function; it cannot be called", callee_name));
+                        return false;
+                    }
+                }
             }
         }
 

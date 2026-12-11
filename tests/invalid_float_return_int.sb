@@ -1,0 +1,2 @@
+fn g() -> int { return 1.5 }
+fn main() -> int { return g() }

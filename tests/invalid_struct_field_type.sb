@@ -1,0 +1,2 @@
+struct V { a: int }
+fn main() -> int { let v = V { a: "str" }; return v.a }

@@ -1,0 +1,4 @@
+// a local variable shadows the function; calling it must not silently
+// invoke the shadowed function instead
+fn g() -> int { return 7 }
+fn main() -> int { let g = 5; return g() }

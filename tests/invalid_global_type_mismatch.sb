@@ -1,0 +1,2 @@
+var gi: int = "str"
+fn main() -> int { return gi }

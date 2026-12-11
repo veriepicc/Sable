@@ -1,0 +1,3 @@
+// bit patterns must not leak across the str/int boundary unchecked
+fn f() -> int { return "hello" }
+fn main() -> int { return f() }

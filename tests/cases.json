@@ -1951,6 +1951,85 @@
   },
   {
     "kind": "reject",
+    "Name": "invalid_missing_return",
+    "File": "tests/invalid_missing_return.sb",
+    "ExpectedErrorContains": "may complete without returning a value"
+  },
+  {
+    "kind": "reject",
+    "Name": "invalid_return_type_mismatch",
+    "File": "tests/invalid_return_type_mismatch.sb",
+    "ExpectedErrorContains": "type mismatch"
+  },
+  {
+    "kind": "reject",
+    "Name": "invalid_assign_type_mismatch",
+    "File": "tests/invalid_assign_type_mismatch.sb",
+    "ExpectedErrorContains": "type mismatch"
+  },
+  {
+    "kind": "reject",
+    "Name": "invalid_arg_type_mismatch",
+    "File": "tests/invalid_arg_type_mismatch.sb",
+    "ExpectedErrorContains": "type mismatch"
+  },
+  {
+    "kind": "reject",
+    "Name": "invalid_index_int",
+    "File": "tests/invalid_index_int.sb",
+    "ExpectedErrorContains": "cannot index a value of type 'i64'"
+  },
+  {
+    "kind": "reject",
+    "Name": "invalid_typed_init_mismatch",
+    "File": "tests/invalid_typed_init_mismatch.sb",
+    "ExpectedErrorContains": "type mismatch"
+  },
+  {
+    "kind": "reject",
+    "Name": "invalid_dead_let_undefined",
+    "File": "tests/invalid_dead_let_undefined.sb",
+    "ExpectedErrorContains": "undefined variable"
+  },
+  {
+    "kind": "reject",
+    "Name": "invalid_void_value_assign",
+    "File": "tests/invalid_void_value_assign.sb",
+    "ExpectedErrorContains": "void value"
+  },
+  {
+    "kind": "reject",
+    "Name": "invalid_struct_field_type",
+    "File": "tests/invalid_struct_field_type.sb",
+    "ExpectedErrorContains": "type mismatch"
+  },
+  {
+    "kind": "reject",
+    "Name": "invalid_global_type_mismatch",
+    "File": "tests/invalid_global_type_mismatch.sb",
+    "ExpectedErrorContains": "type mismatch"
+  },
+  {
+    "kind": "reject",
+    "Name": "invalid_mixed_array_literal",
+    "File": "tests/invalid_mixed_array_literal.sb",
+    "ExpectedErrorContains": "type mismatch"
+  },
+  {
+    "kind": "reject",
+    "Name": "invalid_fn_shadow_call",
+    "File": "tests/invalid_fn_shadow_call.sb",
+    "ExpectedErrorContains": "is a variable, not a function"
+  },
+  {
+    "kind": "reject",
+    "Name": "invalid_float_return_int",
+    "File": "tests/invalid_float_return_int.sb",
+    "ExpectedErrorContains": "type mismatch"
+  },
+
+  {
+    "kind": "reject",
     "Name": "invalid_return_bare_from_value",
     "File": "tests/invalid_return_bare_from_value.sb",
     "ExpectedErrorContains": "return with no value"
@@ -2133,7 +2212,7 @@
     "kind": "reject",
     "Name": "fuzz_reject_hang_3ebdef1a5798",
     "File": "tests/fuzz_regressions/crash_runtime_hang_3ebdef1a5798.sb",
-    "ExpectedErrorContains": "cannot rebind immutable variable"
+    "ExpectedErrorContains": "undefined variable: i_51720"
   },
   {
     "kind": "reject",
@@ -2151,7 +2230,7 @@
     "kind": "reject",
     "Name": "fuzz_reject_hang_56da7e560023",
     "File": "tests/fuzz_regressions/crash_runtime_hang_56da7e560023.sb",
-    "ExpectedErrorContains": "cannot rebind immutable variable"
+    "ExpectedErrorContains": "may complete without returning a value"
   },
   {
     "kind": "reject",
@@ -2163,7 +2242,7 @@
     "kind": "reject",
     "Name": "fuzz_reject_hang_5f9c0a69f27c",
     "File": "tests/fuzz_regressions/crash_runtime_hang_5f9c0a69f27c.sb",
-    "ExpectedErrorContains": "cannot rebind immutable variable"
+    "ExpectedErrorContains": "may complete without returning a value"
   },
   {
     "kind": "reject",
@@ -2193,7 +2272,7 @@
     "kind": "reject",
     "Name": "fuzz_reject_hang_8d340aa6f73a",
     "File": "tests/fuzz_regressions/crash_runtime_hang_8d340aa6f73a.sb",
-    "ExpectedErrorContains": "cannot rebind immutable variable"
+    "ExpectedErrorContains": "undefined variable: i_36934"
   },
   {
     "kind": "reject",
@@ -2205,7 +2284,7 @@
     "kind": "reject",
     "Name": "fuzz_reject_hang_99684fdd314b",
     "File": "tests/fuzz_regressions/crash_runtime_hang_99684fdd314b.sb",
-    "ExpectedErrorContains": "cannot rebind immutable variable"
+    "ExpectedErrorContains": "may complete without returning a value"
   },
   {
     "kind": "reject",

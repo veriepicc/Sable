@@ -1,4 +1,4 @@
 function int main() {
-    let x = "hello" + "world" + "foo" + "bar" + "baz" + "qux" + "quux" + "corge" + "grault" + "garply";
+    let x = string_append(string_append(string_append(string_append(string_append(string_append(string_append(string_append(string_append(string_append("hello", "world"), "foo"), "bar"), "baz"), "qux"), "quux"), "corge"), "grault"), "garply"), "waldo");
     return 0;
 }

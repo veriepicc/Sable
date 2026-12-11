@@ -1,4 +1,13 @@
 function int main() {
+    let a = 8
+    let b = 7
+    let c = 6
+    let d = 5
+    let e = 4
+    let f = 3
+    let g = 2
+    let h = 1
+    let i = 65
     let x = a + b * c - d / e % f & g | h ^ i;
     return 0;
 }

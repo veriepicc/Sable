@@ -1,4 +1,5 @@
 function int main() {
+    let a = true;
     let x = !!!!a;
     return 0;
 }
