@@ -1564,6 +1564,7 @@ private:
             {"simd_has_avx2",      [this](const ast::CallExpr&) { return generate_builtin_simd_has_avx2(); }},
             {"simd_has_avx512f",   [this](const ast::CallExpr&) { return generate_builtin_simd_has_avx512f(); }},
             {"simd_has_avx512dq",  [this](const ast::CallExpr&) { return generate_builtin_simd_has_avx512dq(); }},
+            {"simd_has_avx512ifma", [this](const ast::CallExpr&) { return generate_builtin_simd_has_avx512ifma(); }},
             {"simd_i32x8_add",     [this](const ast::CallExpr& c) { return generate_builtin_simd_i32x8_add(c); }},
             {"simd_i32x8_sub",     [this](const ast::CallExpr& c) { return generate_builtin_simd_i32x8_sub(c); }},
             {"simd_i32x8_mul",     [this](const ast::CallExpr& c) { return generate_builtin_simd_i32x8_mul(c); }},
@@ -27544,6 +27545,12 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
 
     [[nodiscard]] bool generate_builtin_simd_has_avx512dq() {
         return generate_builtin_simd_feature(0xE6, (1 << 16) | (1 << 17));
+    }
+
+    // VPMADD52LUQ/HUQ (simd_i64x8_mul_*) require AVX512IFMA (leaf7 EBX bit 21);
+    // many AVX-512 CPUs (e.g. EPYC Zen4) lack it and fault with #UD if called
+    [[nodiscard]] bool generate_builtin_simd_has_avx512ifma() {
+        return generate_builtin_simd_feature(0xE6, 1 << 21);
     }
 
     [[nodiscard]] bool generate_builtin_simd_ternary_ptr(const ast::CallExpr& call, std::span<const std::uint8_t> bytes, std::string_view name) {

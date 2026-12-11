@@ -68,15 +68,19 @@ fn main() -> int {
         for i in range(0, 8) { if mem.read(o + i * 8) != 33 { return 15 } }
         simd_i64x8_add_avx2(o, a, b)
         for i in range(0, 8) { if mem.read(o + i * 8) != (3000 + i * 5 + 2) + (7000 + i * 5 + 2) { return 16 } }
-        simd_i64x8_mul_avx2(o, a, b)
-        for i in range(0, 8) { if mem.read(o + i * 8) != (3000 + i * 5 + 2) * (7000 + i * 5 + 2) { return 17 } }
+        if simd_has_avx512ifma() != 0 {
+            simd_i64x8_mul_avx2(o, a, b)
+            for i in range(0, 8) { if mem.read(o + i * 8) != (3000 + i * 5 + 2) * (7000 + i * 5 + 2) { return 17 } }
+        }
     }
 
     if simd_has_avx512f() != 0 {
         fill64(a, 8, 3000)
         fill64(b, 8, 7000)
-        simd_i64x8_mul_avx512(o, a, b)
-        for i in range(0, 8) { if mem.read(o + i * 8) != (3000 + i * 5 + 2) * (7000 + i * 5 + 2) { return 21 } }
+        if simd_has_avx512ifma() != 0 {
+            simd_i64x8_mul_avx512(o, a, b)
+            for i in range(0, 8) { if mem.read(o + i * 8) != (3000 + i * 5 + 2) * (7000 + i * 5 + 2) { return 21 } }
+        }
         fill64(a, 4, 1000)
         fill64(b, 4, 5000)
         simd_i64x4_add_avx512(o, a, b)
