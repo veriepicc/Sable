@@ -48,17 +48,11 @@ fn main() -> int {
         print_int(802) println("") simd_i32x8_splat(o, 77)
         for i in range(0, 8) { if mem.read32(o + i * 4) != 77 { return 4 } }
 
-        // i32x16 add/sub/mul/splat + avx2 forced add
+        // i32x16 avx2 forced add (the plain i32x16 forms are EVEX.512 and
+        // live in the avx512f block below: gating them on avx2 alone
+        // faulted with #UD on runners that have AVX2 but no AVX-512F)
         fill32(a, 16, 20)
         fill32(b, 16, 200)
-        simd_i32x16_add(o, a, b)
-        for i in range(0, 16) { if mem.read32(o + i * 4) != (20 + i * 3 + 1) + (200 + i * 3 + 1) { return 5 } }
-        print_int(803) println("") simd_i32x16_sub(o, a, b)
-        for i in range(0, 16) { if mem.read32(o + i * 4) != (((20 + i * 3 + 1) - (200 + i * 3 + 1)) & 4294967295) { return 6 } }
-        simd_i32x16_mul(o, a, b)
-        for i in range(0, 16) { if mem.read32(o + i * 4) != (20 + i * 3 + 1) * (200 + i * 3 + 1) { return 7 } }
-        simd_i32x16_splat(o, 55)
-        for i in range(0, 16) { if mem.read32(o + i * 4) != 55 { return 8 } }
         print_int(804) println("") simd_i32x16_add_avx2(o, a, b)
         for i in range(0, 16) { if mem.read32(o + i * 4) != (20 + i * 3 + 1) + (200 + i * 3 + 1) { return 9 } }
 
@@ -72,15 +66,9 @@ fn main() -> int {
         simd_i64x4_splat(o, 99)
         for i in range(0, 4) { if mem.read(o + i * 8) != 99 { return 12 } }
 
-        // i64x8 add/sub/splat + avx2 add/mul
+        // i64x8 avx2 add/mul (plain i64x8 forms are EVEX.512, see below)
         fill64(a, 8, 3000)
         fill64(b, 8, 7000)
-        print_int(806) println("") simd_i64x8_add(o, a, b)
-        for i in range(0, 8) { if mem.read(o + i * 8) != (3000 + i * 5 + 2) + (7000 + i * 5 + 2) { return 13 } }
-        print_int(807) println("") simd_i64x8_sub(o, a, b)
-        for i in range(0, 8) { if mem.read(o + i * 8) != (3000 + i * 5 + 2) - (7000 + i * 5 + 2) { return 14 } }
-        simd_i64x8_splat(o, 33)
-        for i in range(0, 8) { if mem.read(o + i * 8) != 33 { return 15 } }
         print_int(808) println("") simd_i64x8_add_avx2(o, a, b)
         for i in range(0, 8) { if mem.read(o + i * 8) != (3000 + i * 5 + 2) + (7000 + i * 5 + 2) { return 16 } }
         if simd_has_avx512ifma() != 0 && simd_has_avx512vl() != 0 {
@@ -90,8 +78,27 @@ fn main() -> int {
     }
 
     if simd_has_avx512f() != 0 {
+        // plain i32x16 add/sub/mul/splat (EVEX.512 forms)
+        fill32(a, 16, 20)
+        fill32(b, 16, 200)
+        simd_i32x16_add(o, a, b)
+        for i in range(0, 16) { if mem.read32(o + i * 4) != (20 + i * 3 + 1) + (200 + i * 3 + 1) { return 5 } }
+        print_int(803) println("") simd_i32x16_sub(o, a, b)
+        for i in range(0, 16) { if mem.read32(o + i * 4) != (((20 + i * 3 + 1) - (200 + i * 3 + 1)) & 4294967295) { return 6 } }
+        simd_i32x16_mul(o, a, b)
+        for i in range(0, 16) { if mem.read32(o + i * 4) != (20 + i * 3 + 1) * (200 + i * 3 + 1) { return 7 } }
+        simd_i32x16_splat(o, 55)
+        for i in range(0, 16) { if mem.read32(o + i * 4) != 55 { return 8 } }
+
         fill64(a, 8, 3000)
         fill64(b, 8, 7000)
+        // plain i64x8 add/sub/splat (EVEX.512 forms)
+        print_int(806) println("") simd_i64x8_add(o, a, b)
+        for i in range(0, 8) { if mem.read(o + i * 8) != (3000 + i * 5 + 2) + (7000 + i * 5 + 2) { return 13 } }
+        print_int(807) println("") simd_i64x8_sub(o, a, b)
+        for i in range(0, 8) { if mem.read(o + i * 8) != (3000 + i * 5 + 2) - (7000 + i * 5 + 2) { return 14 } }
+        simd_i64x8_splat(o, 33)
+        for i in range(0, 8) { if mem.read(o + i * 8) != 33 { return 15 } }
         if simd_has_avx512ifma() != 0 {
             print_int(809) println("") simd_i64x8_mul_avx512(o, a, b)
             for i in range(0, 8) { if mem.read(o + i * 8) != (3000 + i * 5 + 2) * (7000 + i * 5 + 2) { return 21 } }
