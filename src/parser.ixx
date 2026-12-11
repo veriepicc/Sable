@@ -152,6 +152,7 @@ private:
     static constexpr std::size_t MAX_STORED_ERRORS = 50;
     std::size_t stmt_depth_ = 0;
     std::size_t expr_depth_ = 0;
+    std::size_t type_depth_ = 0;
     static constexpr std::size_t MAX_PARSE_NESTING = 256;
     // flat operator/postfix chains build trees as deep as their length;
     // recursive walkers overflow on very long ones, so cap chain length
@@ -2866,6 +2867,19 @@ private:
     }
 
     std::optional<Type> parse_type() {
+        // pointer/fn/array types nest by recursing here (*, fn(...) ->,
+        // [...]); 30k nested stars/brackets otherwise overflow the host
+        // stack and segfault the compiler
+        if (type_depth_ >= MAX_PARSE_NESTING) {
+            error("maximum type nesting depth exceeded");
+            return std::nullopt;
+        }
+        struct DepthGuard {
+            std::size_t& depth;
+            explicit DepthGuard(std::size_t& depth) : depth(depth) { ++depth; }
+            ~DepthGuard() { --depth; }
+        } guard(type_depth_);
+
         if (match(TokenKind::Star)) {
             bool is_mut = match(TokenKind::Mut);
             auto inner = parse_type();
