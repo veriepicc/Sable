@@ -1,0 +1,235 @@
+import mem
+import strbuf
+
+struct Pt { x: int, y: int }
+
+enum Op { Add, Mul, Mix }
+
+fn combine(a: int, b: int) -> int {
+    var t = (a & 1048575) * 3 + (b & 1023)
+    t = t ^ (t >> 5)
+    return t & 1048575
+}
+
+fn add2(a: int, b: int) -> int { return (a * 2 + b) & 1048575 }
+
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn classify(op: Op) -> int {
+    switch op {
+        case Op.Add: return 1
+        case Op.Mul: return 2
+        case Op.Mix: return 3
+        else: return 0
+    }
+}
+
+fn main() -> int {
+    let out = strbuf_new()
+
+    // heap array: fill, insertion-sort descending, checksum with
+    // shadow-colliding call arguments (combine's params are named a, b
+    // and the caller locals below are named a, b too)
+    let n = 64
+    let arr = mem.make_zero(n * 8)
+    for i in range(0, n) {
+        let v = (i * i * 37 + i * 11) % 1009
+        mem.write(arr + i * 8, v)
+    }
+    for i in range(1, n) {
+        let key = mem.read(arr + i * 8)
+        var j = i - 1
+        var stop = false
+        while !stop {
+            if j < 0 {
+                stop = true
+            } else if mem.read(arr + j * 8) < key {
+                mem.write(arr + (j + 1) * 8, mem.read(arr + j * 8))
+                j = j - 1
+            } else {
+                stop = true
+            }
+        }
+        mem.write(arr + (j + 1) * 8, key)
+    }
+
+    var a = 7
+    var b = 3
+    var acc = 0
+    for i in range(0, n) {
+        let v = mem.read(arr + i * 8)
+        acc = combine(acc, v)
+        acc = acc + combine(combine(v, a), combine(b, v + i))
+        a = a + combine(v, a + b)
+        b = b + combine(a, b + i)
+    }
+    strbuf_append(out, "acc=")
+    strbuf_append_int(out, acc)
+    strbuf_append(out, " a=")
+    strbuf_append_int(out, a)
+    strbuf_append(out, " b=")
+    strbuf_append_int(out, b)
+    strbuf_append(out, "\n")
+
+    // sorted array spot checks: first, middle, last
+    strbuf_append(out, "arr=")
+    strbuf_append_int(out, mem.read(arr))
+    strbuf_append(out, ",")
+    strbuf_append_int(out, mem.read(arr + 32 * 8))
+    strbuf_append(out, ",")
+    strbuf_append_int(out, mem.read(arr + 63 * 8))
+    strbuf_append(out, "\n")
+    free(arr)
+
+    // struct math
+    let p0 = Pt { x: 3, y: -4 }
+    let p1 = Pt { x: 10, y: 20 }
+    var psum = p0.x * p1.y + p1.x * p0.y
+    psum = psum + combine(p0.x + 100, p1.y - p0.y)
+    strbuf_append(out, "psum=")
+    strbuf_append_int(out, psum)
+    strbuf_append(out, "\n")
+
+    // enum dispatch
+    var opsum = classify(Op.Add) * 100 + classify(Op.Mix) * 10 + classify(Op.Mul)
+    strbuf_append(out, "ops=")
+    strbuf_append_int(out, opsum)
+    strbuf_append(out, "\n")
+
+    // strbuf build + substring + byte sum
+    let sb = strbuf_new()
+    for i in range(0, 40) {
+        strbuf_append(sb, "rec|")
+        strbuf_append_int(sb, i * i - i)
+        strbuf_append(sb, "|e\n")
+    }
+    let text = strbuf_terminate_view(sb)
+    let sub = string_substring(text, 10, 16)
+    var ssum = 0
+    for i in range(0, 16) { ssum = ssum + sub[i] }
+    strbuf_append(out, "slen=")
+    strbuf_append_int(out, string_length(text))
+    strbuf_append(out, " ssum=")
+    strbuf_append_int(out, ssum)
+    strbuf_append(out, "\n")
+    free(sub)
+    strbuf_free(sb)
+
+    // recursion
+    strbuf_append(out, "fib=")
+    strbuf_append_int(out, fib(18))
+    strbuf_append(out, "\n")
+
+    // shadow battery: caller locals a, b vs add2 params a, b
+    var chk = 0
+    chk = chk + add2(a + b, a * b)
+    chk = chk + add2(5, a + b * 3)
+    chk = chk + add2(a * c0(), a)
+    strbuf_append(out, "chk=")
+    strbuf_append_int(out, chk)
+    strbuf_append(out, "\n")
+
+    // many-live-locals block (long statement list)
+    var many = 0
+    let m0 = 1
+    let m1 = 2
+    let m2 = 3
+    let m3 = 4
+    let m4 = 5
+    let m5 = 6
+    let m6 = 7
+    let m7 = 8
+    let m8 = 9
+    let m9 = 10
+    let m10 = 11
+    let m11 = 12
+    let m12 = 13
+    let m13 = 14
+    let m14 = 15
+    let m15 = 16
+    let m16 = 17
+    let m17 = 18
+    let m18 = 19
+    let m19 = 20
+    let m20 = 21
+    let m21 = 22
+    let m22 = 23
+    let m23 = 24
+    let m24 = 25
+    let m25 = 26
+    let m26 = 27
+    let m27 = 28
+    let m28 = 29
+    let m29 = 30
+    let m30 = 31
+    let m31 = 32
+    let m32 = 33
+    let m33 = 34
+    let m34 = 35
+    let m35 = 36
+    let m36 = 37
+    let m37 = 38
+    let m38 = 39
+    let m39 = 40
+    let m40 = 41
+    let m41 = 42
+    let m42 = 43
+    let m43 = 44
+    let m44 = 45
+    let m45 = 46
+    let m46 = 47
+    let m47 = 48
+    let m48 = 49
+    let m49 = 50
+    let m50 = 51
+    let m51 = 52
+    let m52 = 53
+    let m53 = 54
+    let m54 = 55
+    let m55 = 56
+    let m56 = 57
+    let m57 = 58
+    let m58 = 59
+    let m59 = 60
+    let m60 = 61
+    let m61 = 62
+    let m62 = 63
+    let m63 = 64
+    let m64 = 65
+    let m65 = 66
+    let m66 = 67
+    let m67 = 68
+    let m68 = 69
+    let m69 = 70
+    let m70 = 71
+    let m71 = 72
+    let m72 = 73
+    let m73 = 74
+    let m74 = 75
+    let m75 = 76
+    let m76 = 77
+    let m77 = 78
+    let m78 = 79
+    let m79 = 80
+    many = m0 + m7 + m13 + m21 + m29 + m37 + m44 + m52 + m60 + m68 + m76 + m79
+    strbuf_append(out, "many=")
+    strbuf_append_int(out, many)
+
+    let report = strbuf_terminate_view(out)
+    println(report)
+
+    // float printing: fixed %.6f on both backends, incl. |x| >= 2^63 path
+    let fx = 1.5 + 2.25
+    println(fx)
+    let big = 10000000000.0 * 1000000000.0
+    println(big)
+    println(0.0 - big)
+    println(0.1)
+    strbuf_free(out)
+    return 0
+}
+
+fn c0() -> int { return 261867 }

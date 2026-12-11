@@ -320,6 +320,13 @@
     "ExpectedOutput": "Program returned: 0"
   },
   {
+    "kind": "run",
+    "Name": "run_manual_torture",
+    "File": "tests/run_manual_torture.sb",
+    "ExpectedExit": 0,
+    "ExpectedOutput": "acc=429462 a=118994 b=14639509\narr=999,415,0\npsum=347\nops=132\nslen=392 ssum=1444\nfib=2584\nchk=2253057\nmany=498\n3.750000\n\n10000000000000000000.000000\n\n-10000000000000000000.000000\n\n0.100000\n\nProgram returned: 0"
+  },
+  {
     "kind": "reject",
     "Name": "invalid_unknown_string_escape",
     "File": "tests/invalid_unknown_string_escape.sb"
