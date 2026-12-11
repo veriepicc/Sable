@@ -23771,7 +23771,29 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
                 (current_scope_ && (current_scope_->lookup(cname) || current_scope_->lookup_inline(cname))) ||
                 globals_.contains(cname);
             if (!is_value_binding && resolve_function_alias_name(cname)) {
-                is_direct_named_fn = true;
+                // plain call to a known function declaration: route through the
+                // direct generator (rel32 call + safe-call inlining) instead of
+                // pushing the fn address and calling indirectly. names that
+                // collide with a builtin keep the historic precedence (the
+                // builtin dispatch below wins for direct calls; indirect was
+                // the only path that reached a same-named user function), so
+                // those stay on the indirect path.
+                init_builtin_tables();
+                std::string normalized;
+                normalized.reserve(cname.size());
+                for (char c : cname) {
+                    if (c == '.') {
+                        normalized += '_';
+                    } else if (c >= 'A' && c <= 'Z') {
+                        normalized += static_cast<char>(c + 32);
+                    } else {
+                        normalized += c;
+                    }
+                }
+                const bool builtin_shadowed =
+                    (is_native_image_output() && dll_builtins_.contains(normalized)) ||
+                    shared_builtins_.contains(normalized);
+                is_direct_named_fn = !builtin_shadowed;
             }
         }
         if (!is_direct_named_fn) {
@@ -23801,9 +23823,11 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
             }
         }
 
-        if (auto callee_type = infer_expr_type(*call.callee)) {
-            if (auto* fn = std::get_if<FunctionType>(&callee_type->kind)) {
-                return generate_indirect_call(call, *fn);
+        if (!is_direct_named_fn) {
+            if (auto callee_type = infer_expr_type(*call.callee)) {
+                if (auto* fn = std::get_if<FunctionType>(&callee_type->kind)) {
+                    return generate_indirect_call(call, *fn);
+                }
             }
         }
 
