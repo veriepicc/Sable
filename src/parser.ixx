@@ -2432,7 +2432,7 @@ private:
                         return true;
                     }
                     std::int64_t v = is_neg
-                        ? static_cast<std::int64_t>(-static_cast<std::uint64_t>(*val_ptr))
+                        ? static_cast<std::int64_t>(std::uint64_t{0} - static_cast<std::uint64_t>(*val_ptr))
                         : *val_ptr;
                     explicit_value = v;
                     next_value = static_cast<std::int64_t>(static_cast<std::uint64_t>(v) + 1);
@@ -2473,7 +2473,7 @@ private:
             auto v = eval_const_i64(*un->operand);
             if (!v) return std::nullopt;
             if (un->op == ast::UnaryExpr::Op::Neg)
-                return static_cast<std::int64_t>(-static_cast<std::uint64_t>(*v));
+                return static_cast<std::int64_t>(std::uint64_t{0} - static_cast<std::uint64_t>(*v));
             if (un->op == ast::UnaryExpr::Op::BitNot) return ~*v;
         } else if (auto* bin = std::get_if<ast::BinaryExpr>(&e.kind)) {
             auto l = eval_const_i64(*bin->lhs);
