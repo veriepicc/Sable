@@ -1565,6 +1565,7 @@ private:
             {"simd_has_avx512f",   [this](const ast::CallExpr&) { return generate_builtin_simd_has_avx512f(); }},
             {"simd_has_avx512dq",  [this](const ast::CallExpr&) { return generate_builtin_simd_has_avx512dq(); }},
             {"simd_has_avx512ifma", [this](const ast::CallExpr&) { return generate_builtin_simd_has_avx512ifma(); }},
+            {"simd_has_avx512vl",  [this](const ast::CallExpr&) { return generate_builtin_simd_has_avx512vl(); }},
             {"simd_i32x8_add",     [this](const ast::CallExpr& c) { return generate_builtin_simd_i32x8_add(c); }},
             {"simd_i32x8_sub",     [this](const ast::CallExpr& c) { return generate_builtin_simd_i32x8_sub(c); }},
             {"simd_i32x8_mul",     [this](const ast::CallExpr& c) { return generate_builtin_simd_i32x8_mul(c); }},
@@ -27551,6 +27552,12 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
     // many AVX-512 CPUs (e.g. EPYC Zen4) lack it and fault with #UD if called
     [[nodiscard]] bool generate_builtin_simd_has_avx512ifma() {
         return generate_builtin_simd_feature(0xE6, 1 << 21);
+    }
+
+    // EVEX.256 forms of 512-bit opcodes (e.g. simd_i64x4_add_avx512,
+    // simd_i64x8_mul_avx2) additionally require AVX512VL (leaf7 EBX bit 31)
+    [[nodiscard]] bool generate_builtin_simd_has_avx512vl() {
+        return generate_builtin_simd_feature(0xE6, (1 << 16) | (1U << 31));
     }
 
     [[nodiscard]] bool generate_builtin_simd_ternary_ptr(const ast::CallExpr& call, std::span<const std::uint8_t> bytes, std::string_view name) {

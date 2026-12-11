@@ -26,11 +26,11 @@ fn main() -> int {
         fill32(b, 8, 100)
         simd_i32x8_add(o, a, b)
         for i in range(0, 8) { if mem.read32(o + i * 4) != (10 + i * 3 + 1) + (100 + i * 3 + 1) { return 1 } }
-        simd_i32x8_sub(o, a, b)
+        print_int(801) println("") simd_i32x8_sub(o, a, b)
         for i in range(0, 8) { if mem.read32(o + i * 4) != (((10 + i * 3 + 1) - (100 + i * 3 + 1)) & 4294967295) { return 2 } }
         simd_i32x8_mul(o, a, b)
         for i in range(0, 8) { if mem.read32(o + i * 4) != (10 + i * 3 + 1) * (100 + i * 3 + 1) { return 3 } }
-        simd_i32x8_splat(o, 77)
+        print_int(802) println("") simd_i32x8_splat(o, 77)
         for i in range(0, 8) { if mem.read32(o + i * 4) != 77 { return 4 } }
 
         // i32x16 add/sub/mul/splat + avx2 forced add
@@ -38,19 +38,19 @@ fn main() -> int {
         fill32(b, 16, 200)
         simd_i32x16_add(o, a, b)
         for i in range(0, 16) { if mem.read32(o + i * 4) != (20 + i * 3 + 1) + (200 + i * 3 + 1) { return 5 } }
-        simd_i32x16_sub(o, a, b)
+        print_int(803) println("") simd_i32x16_sub(o, a, b)
         for i in range(0, 16) { if mem.read32(o + i * 4) != (((20 + i * 3 + 1) - (200 + i * 3 + 1)) & 4294967295) { return 6 } }
         simd_i32x16_mul(o, a, b)
         for i in range(0, 16) { if mem.read32(o + i * 4) != (20 + i * 3 + 1) * (200 + i * 3 + 1) { return 7 } }
         simd_i32x16_splat(o, 55)
         for i in range(0, 16) { if mem.read32(o + i * 4) != 55 { return 8 } }
-        simd_i32x16_add_avx2(o, a, b)
+        print_int(804) println("") simd_i32x16_add_avx2(o, a, b)
         for i in range(0, 16) { if mem.read32(o + i * 4) != (20 + i * 3 + 1) + (200 + i * 3 + 1) { return 9 } }
 
         // i64x4 add/sub/splat
         fill64(a, 4, 1000)
         fill64(b, 4, 5000)
-        simd_i64x4_add(o, a, b)
+        print_int(805) println("") simd_i64x4_add(o, a, b)
         for i in range(0, 4) { if mem.read(o + i * 8) != (1000 + i * 5 + 2) + (5000 + i * 5 + 2) { return 10 } }
         simd_i64x4_sub(o, a, b)
         for i in range(0, 4) { if mem.read(o + i * 8) != (1000 + i * 5 + 2) - (5000 + i * 5 + 2) { return 11 } }
@@ -60,15 +60,15 @@ fn main() -> int {
         // i64x8 add/sub/splat + avx2 add/mul
         fill64(a, 8, 3000)
         fill64(b, 8, 7000)
-        simd_i64x8_add(o, a, b)
+        print_int(806) println("") simd_i64x8_add(o, a, b)
         for i in range(0, 8) { if mem.read(o + i * 8) != (3000 + i * 5 + 2) + (7000 + i * 5 + 2) { return 13 } }
-        simd_i64x8_sub(o, a, b)
+        print_int(807) println("") simd_i64x8_sub(o, a, b)
         for i in range(0, 8) { if mem.read(o + i * 8) != (3000 + i * 5 + 2) - (7000 + i * 5 + 2) { return 14 } }
         simd_i64x8_splat(o, 33)
         for i in range(0, 8) { if mem.read(o + i * 8) != 33 { return 15 } }
-        simd_i64x8_add_avx2(o, a, b)
+        print_int(808) println("") simd_i64x8_add_avx2(o, a, b)
         for i in range(0, 8) { if mem.read(o + i * 8) != (3000 + i * 5 + 2) + (7000 + i * 5 + 2) { return 16 } }
-        if simd_has_avx512ifma() != 0 {
+        if simd_has_avx512ifma() != 0 && simd_has_avx512vl() != 0 {
             simd_i64x8_mul_avx2(o, a, b)
             for i in range(0, 8) { if mem.read(o + i * 8) != (3000 + i * 5 + 2) * (7000 + i * 5 + 2) { return 17 } }
         }
@@ -78,13 +78,15 @@ fn main() -> int {
         fill64(a, 8, 3000)
         fill64(b, 8, 7000)
         if simd_has_avx512ifma() != 0 {
-            simd_i64x8_mul_avx512(o, a, b)
+            print_int(809) println("") simd_i64x8_mul_avx512(o, a, b)
             for i in range(0, 8) { if mem.read(o + i * 8) != (3000 + i * 5 + 2) * (7000 + i * 5 + 2) { return 21 } }
         }
         fill64(a, 4, 1000)
         fill64(b, 4, 5000)
-        simd_i64x4_add_avx512(o, a, b)
-        for i in range(0, 4) { if mem.read(o + i * 8) != (1000 + i * 5 + 2) + (5000 + i * 5 + 2) { return 22 } }
+        if simd_has_avx512vl() != 0 {
+            simd_i64x4_add_avx512(o, a, b)
+            for i in range(0, 4) { if mem.read(o + i * 8) != (1000 + i * 5 + 2) + (5000 + i * 5 + 2) { return 22 } }
+        }
     }
 
     free(a)
