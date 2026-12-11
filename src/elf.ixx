@@ -1729,7 +1729,7 @@ private:
             emit8(code, 0x0F); emit8(code, 0x84); std::size_t jz_null = code.size(); emit32(code, 0);
 
             struct CompatEntry { const char* name; std::uint64_t target; };
-            std::array<CompatEntry, 16> compat_entries{{
+            std::array<CompatEntry, 19> compat_entries{{
                 {"GetStdHandle",          fn_getstd},
                 {"ReadFile",              fn_read_file},
                 {"GetTickCount",          fn_tick},
@@ -1746,6 +1746,9 @@ private:
                 {"HeapFree",              fn_heap_free},
                 {"HeapReAlloc",           fn_heap_realloc},
                 {"VirtualAlloc",          fn_valloc},
+                {"GetLastError",          stub_ret0},
+                {"GetCurrentProcess",     stub_ret1},
+                {"FreeConsole",           stub_ret1},
             }};
 
             std::vector<std::size_t> matched_jmps;
@@ -1815,6 +1818,9 @@ private:
         shim_addrs[iat_idx::GetCurrentProcessId] = fn_getpid;
         shim_addrs[iat_idx::CreateEventA] = fn_create_event;
         shim_addrs[iat_idx::SetEvent] = fn_set_event;
+        shim_addrs[iat_idx::GetLastError] = stub_ret0;
+        shim_addrs[iat_idx::GetCurrentProcess] = stub_ret1;
+        shim_addrs[iat_idx::FreeConsole] = stub_ret1;
     }
 
     std::vector<std::uint8_t> build_code(

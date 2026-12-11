@@ -7248,6 +7248,30 @@ private:
                         }
                     }
                 }
+                if (e.callee->is<ast::IdentExpr>()) {
+                    std::string name = resolve_function_name(e.callee->as<ast::IdentExpr>().name);
+                    auto arg_type = [&](std::size_t i) -> std::optional<Type> {
+                        if (i >= e.args.size()) return std::nullopt;
+                        auto t = infer_expr_type(*e.args[i]);
+                        if (!t) return std::nullopt;
+                        auto r = canonicalize_type(*t);
+                        return r ? std::move(*r) : std::move(*t);
+                    };
+                    if (name == "abs") {
+                        if (auto t = arg_type(0)) return t;
+                        return Type::make_primitive(PrimitiveType::I64);
+                    }
+                    if (name == "sqrt" || name == "sin" || name == "cos" || name == "tan" ||
+                        name == "floor" || name == "ceil") {
+                        if (auto t = arg_type(0); t && t->is_float()) return t;
+                        return Type::make_primitive(PrimitiveType::I64);
+                    }
+                    if (name == "atan2" || name == "pow") {
+                        if (auto t = arg_type(0); t && t->is_float()) return t;
+                        if (auto t = arg_type(1); t && t->is_float()) return t;
+                        return Type::make_primitive(PrimitiveType::I64);
+                    }
+                }
                 return std::nullopt;
             },
             [&](const ast::IndexExpr& e) -> std::optional<Type> {
@@ -7403,6 +7427,37 @@ private:
             default:
                 return;
         }
+    }
+
+    [[nodiscard]] bool expr_arg_is_float(const ast::Expr& e) {
+        auto t = infer_expr_type(e);
+        if (!t) return false;
+        auto r = canonicalize_type(*t);
+        const Type& ft = r ? *r : *t;
+        return ft.is_float();
+    }
+
+    [[nodiscard]] bool expr_arg_is_f32(const ast::Expr& e) {
+        auto t = infer_expr_type(e);
+        if (!t) return false;
+        auto r = canonicalize_type(*t);
+        const Type& ft = r ? *r : *t;
+        if (auto* prim = std::get_if<PrimitiveType>(&ft.kind)) {
+            return *prim == PrimitiveType::F32;
+        }
+        return false;
+    }
+
+    // emit: convert RAX (f32 bits in low half) to xmm0 as f64
+    void emit_cvt_f32bits_rax_to_xmm0() {
+        emit_.buffer().emit8(0x66); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x6E); emit_.buffer().emit8(0xC0);  // movd xmm0, eax
+        emit_.buffer().emit8(0xF3); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x5A); emit_.buffer().emit8(0xC0);  // cvtss2sd xmm0, xmm0
+    }
+
+    // emit: store xmm0 (f64) back to RAX as f32 bits
+    void emit_cvt_xmm0_to_f32bits_rax() {
+        emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x5A); emit_.buffer().emit8(0xC0);  // cvtsd2ss xmm0, xmm0
+        emit_.buffer().emit8(0x66); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x7E); emit_.buffer().emit8(0xC0);  // movd rax, xmm0
     }
 
     void emit_movq_xmm_from_gp(std::uint8_t xmm_idx, x64::Reg reg) {
@@ -21607,8 +21662,12 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
             }
         }
 
-        // Addr-of needs the raw operand, not its loaded value.
-        if (un.op != Op::AddrOf && un.op != Op::AddrOfMut) {
+        // Addr-of and inc/dec need the raw operand: inc/dec handlers compute the
+        // lvalue address themselves, so pre-generating the operand here would
+        // evaluate side-effecting index/base expressions a second time.
+        if (un.op != Op::AddrOf && un.op != Op::AddrOfMut &&
+            un.op != Op::PreInc && un.op != Op::PreDec &&
+            un.op != Op::PostInc && un.op != Op::PostDec) {
             // Generate operand -> RAX
             if (!generate_expr(*un.operand)) return false;
         }
@@ -24036,9 +24095,14 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         
         if (!generate_expr(*call.args[0])) return false;
         emit_.mov(x64::Reg::RCX, x64::Reg::RAX);  // ms -> RCX
-        
+        // negative durations are treated as 0 instead of sleeping ~forever
+        emit_.cmp_imm(x64::Reg::RCX, 0);
+        std::size_t sleep_ok = emit_.jcc_rel32(x64::Emitter::CC_GE);
+        emit_.xor_(x64::Reg::RCX, x64::Reg::RCX);
+        emit_.patch_jump(sleep_ok);
+
         emit_.sub_imm(x64::Reg::RSP, 32);
-        
+
         emit_iat_call_raw(iat::Sleep);
         
         emit_.add_smart(x64::Reg::RSP, 32);
@@ -24061,28 +24125,54 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
     // Math functions using x87 FPU
     [[nodiscard]] bool generate_dll_sqrt(const ast::CallExpr& call) {
         if (call.args.empty()) { error("sqrt requires an argument"); return false; }
+        const bool is_float = expr_arg_is_float(*call.args[0]);
+        const bool is_f32 = is_float && expr_arg_is_f32(*call.args[0]);
         if (!generate_expr(*call.args[0])) return false;
-        
-        // Convert int to float, compute sqrt, convert back
-        // For now: use SSE2 sqrtsd
+
+        if (is_float) {
+            // RAX holds float bits; sqrt in xmm0, result bits back in RAX
+            if (is_f32) {
+                emit_cvt_f32bits_rax_to_xmm0();
+            } else {
+                emit_movq_xmm_from_gp(0, x64::Reg::RAX);
+            }
+            emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x51);
+            emit_.buffer().emit8(0xC0);  // sqrtsd xmm0, xmm0
+            if (is_f32) {
+                emit_cvt_xmm0_to_f32bits_rax();
+            } else {
+                emit_movq_gp_from_xmm(x64::Reg::RAX, 0);
+            }
+            return true;
+        }
+
+        // integer path: convert to double, sqrt, truncate back to int
         emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
         emit_.buffer().emit8(0x2A); emit_.buffer().emit8(0xC0);  // cvtsi2sd xmm0, rax
         emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x51);
         emit_.buffer().emit8(0xC0);  // sqrtsd xmm0, xmm0
         emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
         emit_.buffer().emit8(0x2C); emit_.buffer().emit8(0xC0);  // cvttsd2si rax, xmm0
-        
         return true;
     }
-    
+
     [[nodiscard]] bool generate_dll_sin(const ast::CallExpr& call) {
         if (call.args.empty()) { error("sin requires an argument"); return false; }
+        const bool is_float = expr_arg_is_float(*call.args[0]);
+        const bool is_f32 = is_float && expr_arg_is_f32(*call.args[0]);
         if (!generate_expr(*call.args[0])) return false;
-        
-        // use x87: fld, fsin, fstp
+
         emit_.sub_imm(x64::Reg::RSP, 16);
-        emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
-        emit_.buffer().emit8(0x2A); emit_.buffer().emit8(0xC0);  // cvtsi2sd xmm0, rax  
+        if (is_float) {
+            if (is_f32) {
+                emit_cvt_f32bits_rax_to_xmm0();
+            } else {
+                emit_movq_xmm_from_gp(0, x64::Reg::RAX);
+            }
+        } else {
+            emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
+            emit_.buffer().emit8(0x2A); emit_.buffer().emit8(0xC0);  // cvtsi2sd xmm0, rax
+        }
         emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x11);
         emit_.buffer().emit8(0x04); emit_.buffer().emit8(0x24);  // movsd [rsp], xmm0
         emit_.buffer().emit8(0xDD); emit_.buffer().emit8(0x04); emit_.buffer().emit8(0x24);  // fld qword [rsp]
@@ -24090,20 +24180,37 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         emit_.buffer().emit8(0xDD); emit_.buffer().emit8(0x1C); emit_.buffer().emit8(0x24);  // fstp qword [rsp]
         emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x10);
         emit_.buffer().emit8(0x04); emit_.buffer().emit8(0x24);  // movsd xmm0, [rsp]
-        emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
-        emit_.buffer().emit8(0x2C); emit_.buffer().emit8(0xC0);  // cvttsd2si rax, xmm0
+        if (is_float) {
+            if (is_f32) {
+                emit_cvt_xmm0_to_f32bits_rax();
+            } else {
+                emit_movq_gp_from_xmm(x64::Reg::RAX, 0);
+            }
+        } else {
+            emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
+            emit_.buffer().emit8(0x2C); emit_.buffer().emit8(0xC0);  // cvttsd2si rax, xmm0
+        }
         emit_.add_smart(x64::Reg::RSP, 16);
-        
         return true;
     }
-    
+
     [[nodiscard]] bool generate_dll_cos(const ast::CallExpr& call) {
         if (call.args.empty()) { error("cos requires an argument"); return false; }
+        const bool is_float = expr_arg_is_float(*call.args[0]);
+        const bool is_f32 = is_float && expr_arg_is_f32(*call.args[0]);
         if (!generate_expr(*call.args[0])) return false;
-        
+
         emit_.sub_imm(x64::Reg::RSP, 16);
-        emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
-        emit_.buffer().emit8(0x2A); emit_.buffer().emit8(0xC0);  // cvtsi2sd xmm0, rax  
+        if (is_float) {
+            if (is_f32) {
+                emit_cvt_f32bits_rax_to_xmm0();
+            } else {
+                emit_movq_xmm_from_gp(0, x64::Reg::RAX);
+            }
+        } else {
+            emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
+            emit_.buffer().emit8(0x2A); emit_.buffer().emit8(0xC0);  // cvtsi2sd xmm0, rax
+        }
         emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x11);
         emit_.buffer().emit8(0x04); emit_.buffer().emit8(0x24);  // movsd [rsp], xmm0
         emit_.buffer().emit8(0xDD); emit_.buffer().emit8(0x04); emit_.buffer().emit8(0x24);  // fld qword [rsp]
@@ -24111,20 +24218,37 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         emit_.buffer().emit8(0xDD); emit_.buffer().emit8(0x1C); emit_.buffer().emit8(0x24);  // fstp qword [rsp]
         emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x10);
         emit_.buffer().emit8(0x04); emit_.buffer().emit8(0x24);  // movsd xmm0, [rsp]
-        emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
-        emit_.buffer().emit8(0x2C); emit_.buffer().emit8(0xC0);  // cvttsd2si rax, xmm0
+        if (is_float) {
+            if (is_f32) {
+                emit_cvt_xmm0_to_f32bits_rax();
+            } else {
+                emit_movq_gp_from_xmm(x64::Reg::RAX, 0);
+            }
+        } else {
+            emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
+            emit_.buffer().emit8(0x2C); emit_.buffer().emit8(0xC0);  // cvttsd2si rax, xmm0
+        }
         emit_.add_smart(x64::Reg::RSP, 16);
-        
         return true;
     }
-    
+
     [[nodiscard]] bool generate_dll_tan(const ast::CallExpr& call) {
         if (call.args.empty()) { error("tan requires an argument"); return false; }
+        const bool is_float = expr_arg_is_float(*call.args[0]);
+        const bool is_f32 = is_float && expr_arg_is_f32(*call.args[0]);
         if (!generate_expr(*call.args[0])) return false;
-        
+
         emit_.sub_imm(x64::Reg::RSP, 16);
-        emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
-        emit_.buffer().emit8(0x2A); emit_.buffer().emit8(0xC0);  // cvtsi2sd xmm0, rax  
+        if (is_float) {
+            if (is_f32) {
+                emit_cvt_f32bits_rax_to_xmm0();
+            } else {
+                emit_movq_xmm_from_gp(0, x64::Reg::RAX);
+            }
+        } else {
+            emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
+            emit_.buffer().emit8(0x2A); emit_.buffer().emit8(0xC0);  // cvtsi2sd xmm0, rax
+        }
         emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x11);
         emit_.buffer().emit8(0x04); emit_.buffer().emit8(0x24);  // movsd [rsp], xmm0
         emit_.buffer().emit8(0xDD); emit_.buffer().emit8(0x04); emit_.buffer().emit8(0x24);  // fld qword [rsp]
@@ -24133,115 +24257,231 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         emit_.buffer().emit8(0xDD); emit_.buffer().emit8(0x1C); emit_.buffer().emit8(0x24);  // fstp qword [rsp]
         emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x10);
         emit_.buffer().emit8(0x04); emit_.buffer().emit8(0x24);  // movsd xmm0, [rsp]
-        emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
-        emit_.buffer().emit8(0x2C); emit_.buffer().emit8(0xC0);  // cvttsd2si rax, xmm0
+        if (is_float) {
+            if (is_f32) {
+                emit_cvt_xmm0_to_f32bits_rax();
+            } else {
+                emit_movq_gp_from_xmm(x64::Reg::RAX, 0);
+            }
+        } else {
+            emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
+            emit_.buffer().emit8(0x2C); emit_.buffer().emit8(0xC0);  // cvttsd2si rax, xmm0
+        }
         emit_.add_smart(x64::Reg::RSP, 16);
-        
         return true;
     }
-    
+
     [[nodiscard]] bool generate_dll_atan2(const ast::CallExpr& call) {
         if (call.args.size() < 2) { error("atan2 requires y and x arguments"); return false; }
-        
-        // atan2(y, x) via x87 fpatan
-        // allocate scratch space up front so all addressing is rsp-relative and stable
+        const bool any_float = expr_arg_is_float(*call.args[0]) || expr_arg_is_float(*call.args[1]);
+        const bool is_f32 = expr_arg_is_f32(*call.args[0]) || expr_arg_is_f32(*call.args[1]);
+
+        auto emit_load_arg_to_xmm0 = [&](const ast::Expr& arg) {
+            if (expr_arg_is_float(arg)) {
+                if (expr_arg_is_f32(arg)) {
+                    emit_cvt_f32bits_rax_to_xmm0();
+                } else {
+                    emit_movq_xmm_from_gp(0, x64::Reg::RAX);
+                }
+            } else {
+                emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
+                emit_.buffer().emit8(0x2A); emit_.buffer().emit8(0xC0);  // cvtsi2sd xmm0, rax
+            }
+        };
+
+        // scratch space up front so addressing stays rsp-relative
         emit_.sub_imm(x64::Reg::RSP, 16);
-        
+
         // evaluate x, store to [rsp+8]
         if (!generate_expr(*call.args[1])) return false;
         emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x89); emit_.buffer().emit8(0x44);
         emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x08);  // mov [rsp+8], rax
-        
-        // evaluate y into rax
+
+        // evaluate y into rax, convert, load onto x87 stack
         if (!generate_expr(*call.args[0])) return false;
-        
-        // convert y to double, load onto x87 stack
-        emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
-        emit_.buffer().emit8(0x2A); emit_.buffer().emit8(0xC0);  // cvtsi2sd xmm0, rax  
+        emit_load_arg_to_xmm0(*call.args[0]);
         emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x11);
         emit_.buffer().emit8(0x04); emit_.buffer().emit8(0x24);  // movsd [rsp], xmm0
         emit_.buffer().emit8(0xDD); emit_.buffer().emit8(0x04); emit_.buffer().emit8(0x24);  // fld qword [rsp] - y
-        
-        // load x from saved slot, convert to double, load onto x87 stack
+
         emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x8B); emit_.buffer().emit8(0x44);
         emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x08);  // mov rax, [rsp+8]
-        emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
-        emit_.buffer().emit8(0x2A); emit_.buffer().emit8(0xC0);  // cvtsi2sd xmm0, rax  
+        emit_load_arg_to_xmm0(*call.args[1]);
         emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x11);
         emit_.buffer().emit8(0x04); emit_.buffer().emit8(0x24);  // movsd [rsp], xmm0
         emit_.buffer().emit8(0xDD); emit_.buffer().emit8(0x04); emit_.buffer().emit8(0x24);  // fld qword [rsp] - x
-        
-        // fpatan: st(1)/st(0) = y/x
+
         emit_.buffer().emit8(0xD9); emit_.buffer().emit8(0xF3);  // fpatan
-        
-        // store result back
+
         emit_.buffer().emit8(0xDD); emit_.buffer().emit8(0x1C); emit_.buffer().emit8(0x24);  // fstp qword [rsp]
         emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x10);
         emit_.buffer().emit8(0x04); emit_.buffer().emit8(0x24);  // movsd xmm0, [rsp]
-        emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
-        emit_.buffer().emit8(0x2C); emit_.buffer().emit8(0xC0);  // cvttsd2si rax, xmm0
+        if (any_float) {
+            if (is_f32) {
+                emit_cvt_xmm0_to_f32bits_rax();
+            } else {
+                emit_movq_gp_from_xmm(x64::Reg::RAX, 0);
+            }
+        } else {
+            emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
+            emit_.buffer().emit8(0x2C); emit_.buffer().emit8(0xC0);  // cvttsd2si rax, xmm0
+        }
         emit_.add_smart(x64::Reg::RSP, 16);
-        
         return true;
     }
-    
+
     [[nodiscard]] bool generate_dll_floor(const ast::CallExpr& call) {
         if (call.args.empty()) { error("floor requires an argument"); return false; }
+        const bool is_float = expr_arg_is_float(*call.args[0]);
+        const bool is_f32 = is_float && expr_arg_is_f32(*call.args[0]);
         if (!generate_expr(*call.args[0])) return false;
-        
-        // roundsd with mode 1 (round down)
-        emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
-        emit_.buffer().emit8(0x2A); emit_.buffer().emit8(0xC0);  // cvtsi2sd xmm0, rax  
+        if (is_float) {
+            if (is_f32) {
+                emit_cvt_f32bits_rax_to_xmm0();
+            } else {
+                emit_movq_xmm_from_gp(0, x64::Reg::RAX);
+            }
+        } else {
+            emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
+            emit_.buffer().emit8(0x2A); emit_.buffer().emit8(0xC0);  // cvtsi2sd xmm0, rax
+        }
         emit_.buffer().emit8(0x66); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x3A);
         emit_.buffer().emit8(0x0B); emit_.buffer().emit8(0xC0); emit_.buffer().emit8(0x01);  // roundsd xmm0, xmm0, 1
-        emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
-        emit_.buffer().emit8(0x2C); emit_.buffer().emit8(0xC0);  // cvttsd2si rax, xmm0
-        
+        if (is_float) {
+            if (is_f32) {
+                emit_cvt_xmm0_to_f32bits_rax();
+            } else {
+                emit_movq_gp_from_xmm(x64::Reg::RAX, 0);
+            }
+        } else {
+            emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
+            emit_.buffer().emit8(0x2C); emit_.buffer().emit8(0xC0);  // cvttsd2si rax, xmm0
+        }
         return true;
     }
-    
+
     [[nodiscard]] bool generate_dll_ceil(const ast::CallExpr& call) {
         if (call.args.empty()) { error("ceil requires an argument"); return false; }
+        const bool is_float = expr_arg_is_float(*call.args[0]);
+        const bool is_f32 = is_float && expr_arg_is_f32(*call.args[0]);
         if (!generate_expr(*call.args[0])) return false;
-        
-        // roundsd with mode 2 (round up)
-        emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
-        emit_.buffer().emit8(0x2A); emit_.buffer().emit8(0xC0);  // cvtsi2sd xmm0, rax  
+        if (is_float) {
+            if (is_f32) {
+                emit_cvt_f32bits_rax_to_xmm0();
+            } else {
+                emit_movq_xmm_from_gp(0, x64::Reg::RAX);
+            }
+        } else {
+            emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
+            emit_.buffer().emit8(0x2A); emit_.buffer().emit8(0xC0);  // cvtsi2sd xmm0, rax
+        }
         emit_.buffer().emit8(0x66); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x3A);
         emit_.buffer().emit8(0x0B); emit_.buffer().emit8(0xC0); emit_.buffer().emit8(0x02);  // roundsd xmm0, xmm0, 2
-        emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
-        emit_.buffer().emit8(0x2C); emit_.buffer().emit8(0xC0);  // cvttsd2si rax, xmm0
-        
+        if (is_float) {
+            if (is_f32) {
+                emit_cvt_xmm0_to_f32bits_rax();
+            } else {
+                emit_movq_gp_from_xmm(x64::Reg::RAX, 0);
+            }
+        } else {
+            emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
+            emit_.buffer().emit8(0x2C); emit_.buffer().emit8(0xC0);  // cvttsd2si rax, xmm0
+        }
         return true;
     }
-    
+
     [[nodiscard]] bool generate_dll_abs(const ast::CallExpr& call) {
         if (call.args.empty()) { error("abs requires an argument"); return false; }
+        const bool is_float = expr_arg_is_float(*call.args[0]);
+        const bool is_f32 = is_float && expr_arg_is_f32(*call.args[0]);
         if (!generate_expr(*call.args[0])) return false;
-        
+
+        if (is_float) {
+            // clear the sign bit of the float representation in RAX
+            if (is_f32) {
+                emit_.mov_imm32(x64::Reg::RCX, 0x7fffffff);
+                emit_.buffer().emit8(0x21); emit_.buffer().emit8(0xC8);  // and eax, ecx
+            } else {
+                emit_.mov_imm64(x64::Reg::RCX, 0x7fffffffffffffffULL);
+                emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x21); emit_.buffer().emit8(0xC8);  // and rax, rcx
+            }
+            return true;
+        }
+
         // Integer abs: mov rdx, rax; neg rax; cmovs rax, rdx
         emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x89); emit_.buffer().emit8(0xC2);  // mov rdx, rax
         emit_.buffer().emit8(0x48); emit_.buffer().emit8(0xF7); emit_.buffer().emit8(0xD8);  // neg rax
         emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x48);
         emit_.buffer().emit8(0xC2);  // cmovs rax, rdx
-        
         return true;
     }
-    
+
     [[nodiscard]] bool generate_dll_pow(const ast::CallExpr& call) {
-        // pow(base, exp) - simple integer power for now
         if (call.args.size() < 2) { error("pow requires base and exponent arguments"); return false; }
-        
+        const bool any_float = expr_arg_is_float(*call.args[0]) || expr_arg_is_float(*call.args[1]);
+
+        if (any_float) {
+            // float pow via x87: result = 2^(exp * log2(base))
+            const bool res_f32 = expr_arg_is_f32(*call.args[0]) || expr_arg_is_f32(*call.args[1]);
+            emit_.sub_imm(x64::Reg::RSP, 32);
+            auto emit_store_arg_double = [&](const ast::Expr& arg, std::int32_t disp) {
+                if (expr_arg_is_float(arg)) {
+                    if (expr_arg_is_f32(arg)) {
+                        emit_cvt_f32bits_rax_to_xmm0();
+                    } else {
+                        emit_movq_xmm_from_gp(0, x64::Reg::RAX);
+                    }
+                } else {
+                    emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
+                    emit_.buffer().emit8(0x2A); emit_.buffer().emit8(0xC0);  // cvtsi2sd xmm0, rax
+                }
+                emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x11);
+                emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24);
+                emit_.buffer().emit8(static_cast<std::uint8_t>(disp));  // movsd [rsp+disp], xmm0
+            };
+            // exp -> [rsp+8]
+            if (!generate_expr(*call.args[1])) return false;
+            emit_store_arg_double(*call.args[1], 8);
+            // base -> [rsp]
+            if (!generate_expr(*call.args[0])) return false;
+            emit_store_arg_double(*call.args[0], 0);
+            // FLD exp; FLD base; FYL2X -> exp * log2(base)
+            emit_.buffer().emit8(0xDD); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x08);
+            emit_.buffer().emit8(0xDD); emit_.buffer().emit8(0x04); emit_.buffer().emit8(0x24);
+            emit_.buffer().emit8(0xD9); emit_.buffer().emit8(0xF1);  // fyl2x -> exp*log2(base)
+            // range-reduce: 2^y = 2^(y-n) * 2^n, n = round(y) (f2xm1 only defined for |x|<=1)
+            emit_.buffer().emit8(0xD9); emit_.buffer().emit8(0xC0);  // fld st0
+            emit_.buffer().emit8(0xD9); emit_.buffer().emit8(0xFC);  // frndint
+            emit_.buffer().emit8(0xD9); emit_.buffer().emit8(0xC9);  // fxch
+            emit_.buffer().emit8(0xD8); emit_.buffer().emit8(0xE1);  // fsub st0, st1 (y-n)
+            emit_.buffer().emit8(0xD9); emit_.buffer().emit8(0xF0);  // f2xm1
+            emit_.buffer().emit8(0xD9); emit_.buffer().emit8(0xE8);  // fld1
+            emit_.buffer().emit8(0xDE); emit_.buffer().emit8(0xC1);  // faddp st1, st0
+            emit_.buffer().emit8(0xD9); emit_.buffer().emit8(0xFD);  // fscale (st0 *= 2^st1)
+            emit_.buffer().emit8(0xD9); emit_.buffer().emit8(0xC9);  // fxch
+            emit_.buffer().emit8(0xDD); emit_.buffer().emit8(0xD8);  // fstp st0 (pop n)
+            emit_.buffer().emit8(0xDD); emit_.buffer().emit8(0x1C); emit_.buffer().emit8(0x24);  // fstp [rsp]
+            emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x10);
+            emit_.buffer().emit8(0x04); emit_.buffer().emit8(0x24);  // movsd xmm0, [rsp]
+            if (res_f32) {
+                emit_cvt_xmm0_to_f32bits_rax();
+            } else {
+                emit_movq_gp_from_xmm(x64::Reg::RAX, 0);
+            }
+            emit_.add_smart(x64::Reg::RSP, 32);
+            return true;
+        }
+
+        // integer pow loop: while (exp > 0) { result *= base; exp--; }
         if (!generate_expr(*call.args[1])) return false;
         emit_.push(x64::Reg::RAX);  // exp
         if (!generate_expr(*call.args[0])) return false;
         // RAX = base, [rsp] = exp
-        
+
         emit_.mov(x64::Reg::RCX, x64::Reg::RAX);  // base -> RCX
         emit_.pop(x64::Reg::RDX);  // exp -> RDX
         emit_.mov_imm32(x64::Reg::RAX, 1);  // result = 1
-        
-        // Loop: while (rdx > 0) { rax *= rcx; rdx--; }
+
         std::size_t loop_start = emit_.buffer().pos();
         emit_.note_jump_target(loop_start);
         emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x85); emit_.buffer().emit8(0xD2);  // test rdx, rdx
@@ -24252,7 +24492,7 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         emit_.buffer().emit8(0xEB);  // jmp
         std::int8_t offset = static_cast<std::int8_t>(loop_start - emit_.buffer().pos() - 1);
         emit_.buffer().emit8(static_cast<std::uint8_t>(offset));
-        
+
         return true;
     }
 
@@ -24333,6 +24573,19 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
 
         // eval capacity into rax, save it for header init later
         if (!generate_expr(*call.args[0])) return false;
+        // Reject capacities whose byte size (16 + cap*8) would overflow: wrapping
+        // produced a tiny allocation whose header claimed a huge length.
+        emit_.cmp_imm(x64::Reg::RAX, 0);
+        std::size_t cap_nonneg = emit_.jcc_rel32(x64::Emitter::CC_GE);
+        emit_.xor_(x64::Reg::RAX, x64::Reg::RAX);
+        std::size_t cap_fail1 = emit_.jmp_rel32_placeholder();
+        emit_.patch_jump(cap_nonneg);
+        emit_.mov_imm64(x64::Reg::RCX, 0x1fffffffffffffffULL);  // (INT64_MAX - 16) / 8
+        emit_.cmp(x64::Reg::RAX, x64::Reg::RCX);
+        std::size_t cap_ok = emit_.jcc_rel32(x64::Emitter::CC_BE);
+        emit_.xor_(x64::Reg::RAX, x64::Reg::RAX);
+        std::size_t cap_fail2 = emit_.jmp_rel32_placeholder();
+        emit_.patch_jump(cap_ok);
         emit_.push(x64::Reg::RAX);  // [stack: capacity]
 
         // compute total alloc size: 16 + capacity * 8
@@ -24367,6 +24620,10 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
 
         // return ptr past header
         emit_.add_smart(x64::Reg::RAX, 16);
+        std::size_t cap_done = emit_.jmp_rel32_placeholder();
+        emit_.patch_jump(cap_fail1);
+        emit_.patch_jump(cap_fail2);
+        emit_.patch_jump(cap_done);
 
         return true;
     }
@@ -24479,8 +24736,14 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         }
 
         if (!generate_expr(*call.args[0])) return false;
-        // rax = arr pointer, length is at arr - 16
+        // rax = arr pointer, length is at arr - 16 (null array has length 0)
+        emit_.test(x64::Reg::RAX, x64::Reg::RAX);
+        std::size_t null_arr = emit_.jcc_rel32(x64::Emitter::CC_E);
         emit_.mov_load(x64::Reg::RAX, x64::Reg::RAX, -16);
+        std::size_t arr_done = emit_.jmp_rel32_placeholder();
+        emit_.patch_jump(null_arr);
+        emit_.xor_(x64::Reg::RAX, x64::Reg::RAX);
+        emit_.patch_jump(arr_done);
 
         return true;
     }
@@ -24691,12 +24954,18 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         }
 
         if (!generate_expr(*call.args[0])) return false;
-        // rax = str pointer
+        // rax = str pointer; null string has length 0 (0 is the stdlib's own sentinel)
+        emit_.test(x64::Reg::RAX, x64::Reg::RAX);
+        std::size_t null_len = emit_.jcc_rel32(x64::Emitter::CC_E);
         emit_.mov(x64::Reg::RCX, x64::Reg::RAX);  // rcx = ptr (walks the string)
         emit_.xor_(x64::Reg::RAX, x64::Reg::RAX);  // rax = counter = 0
 
         // loop top
         emit_inline_strlen();
+        std::size_t len_done = emit_.jmp_rel32_placeholder();
+        emit_.patch_jump(null_len);
+        emit_.xor_(x64::Reg::RAX, x64::Reg::RAX);
+        emit_.patch_jump(len_done);
 
         return true;
     }
@@ -24763,16 +25032,28 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         // stack: [str_a, str_b]
 
         // --- inline strlen(a) ---
-        // load str_a from [rsp+8]
+        // load str_a from [rsp+8]; null counts as empty
         emit_.mov_load(x64::Reg::RCX, x64::Reg::RSP, 8);
+        emit_.test(x64::Reg::RCX, x64::Reg::RCX);
+        std::size_t a_ok = emit_.jcc_rel32(x64::Emitter::CC_NE);
+        emit_.xor_(x64::Reg::RAX, x64::Reg::RAX);
+        std::size_t a_done = emit_.jmp_rel32_placeholder();
+        emit_.patch_jump(a_ok);
         emit_inline_strlen();
+        emit_.patch_jump(a_done);
         emit_.push(x64::Reg::RAX);  // save len_a
         // stack: [str_a, str_b, len_a]
 
         // --- inline strlen(b) ---
-        // load str_b from [rsp+8]
+        // load str_b from [rsp+8]; null counts as empty
         emit_.mov_load(x64::Reg::RCX, x64::Reg::RSP, 8);
+        emit_.test(x64::Reg::RCX, x64::Reg::RCX);
+        std::size_t b_ok = emit_.jcc_rel32(x64::Emitter::CC_NE);
+        emit_.xor_(x64::Reg::RAX, x64::Reg::RAX);
+        std::size_t b_done = emit_.jmp_rel32_placeholder();
+        emit_.patch_jump(b_ok);
         emit_inline_strlen();
+        emit_.patch_jump(b_done);
         emit_.push(x64::Reg::RAX);  // save len_b
         // stack: [str_a, str_b, len_a, len_b]
 
@@ -25030,6 +25311,19 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         emit_.pop(x64::Reg::RCX);  // rcx = a
         emit_.mov(x64::Reg::RDX, x64::Reg::RAX);  // rdx = b
 
+        // null handling: null equals only null (0 is the stdlib's empty sentinel)
+        std::vector<std::size_t> to_not_equal;
+        emit_.test(x64::Reg::RCX, x64::Reg::RCX);
+        std::size_t a_null = emit_.jcc_rel32(x64::Emitter::CC_E);
+        emit_.test(x64::Reg::RDX, x64::Reg::RDX);
+        to_not_equal.push_back(emit_.jcc_rel32(x64::Emitter::CC_E));  // a ok, b null -> not equal
+        std::size_t to_loop = emit_.jmp_rel32_placeholder();
+        emit_.patch_jump(a_null);
+        emit_.test(x64::Reg::RDX, x64::Reg::RDX);
+        std::size_t both_null = emit_.jcc_rel32(x64::Emitter::CC_E);
+        to_not_equal.push_back(emit_.jmp_rel32_placeholder());
+        emit_.patch_jump(to_loop);
+
         // byte-by-byte compare loop
         std::size_t loop_top = emit_.buffer().pos();
 
@@ -25066,11 +25360,15 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
 
         // not_equal: return 0
         emit_.patch_jump(jne_patch);
+        for (std::size_t site : to_not_equal) {
+            emit_.patch_jump(site);
+        }
         emit_.xor_(x64::Reg::RAX, x64::Reg::RAX);
         std::size_t done_jmp = emit_.jmp_rel32_placeholder();
 
         // equal: return 1
         emit_.patch_jump(je_patch);
+        emit_.patch_jump(both_null);
         emit_.mov_imm32(x64::Reg::RAX, 1);
 
         // done
@@ -25272,6 +25570,24 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         emit_.test(x64::Reg::RCX, x64::Reg::RCX);
         std::size_t done = emit_.jcc_rel32(x64::Emitter::CC_E);
 
+        // skip leading whitespace (space, tab, newline, CR, VT, FF) like atoi
+        std::size_t ws_loop = emit_.buffer().pos();
+        emit_.note_jump_target(ws_loop);
+        emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
+        emit_.buffer().emit8(0xB6); emit_.buffer().emit8(0x11); // movzx rdx, byte [rcx]
+        std::vector<std::size_t> ws_skip_sites;
+        for (std::int64_t ws_ch : {32, 9, 10, 13, 11, 12}) {
+            emit_.cmp_imm(x64::Reg::RDX, ws_ch);
+            ws_skip_sites.push_back(emit_.jcc_rel32(x64::Emitter::CC_E));
+        }
+        std::size_t ws_done = emit_.jmp_rel32_placeholder();
+        for (std::size_t site : ws_skip_sites) {
+            emit_.patch_jump(site);
+            emit_.buffer().emit8(0x48); emit_.buffer().emit8(0xFF); emit_.buffer().emit8(0xC1); // inc rcx
+            emit_jmp_rel32_to(ws_loop);
+        }
+        emit_.patch_jump(ws_done);
+
         emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F);
         emit_.buffer().emit8(0xB6); emit_.buffer().emit8(0x11); // movzx rdx, byte [rcx]
         emit_.cmp_imm(x64::Reg::RDX, '-');
@@ -25333,7 +25649,8 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
     }
 
     [[nodiscard]] bool generate_dll_string_substring(const ast::CallExpr& call) {
-        // string_substring(str, start, len) -> heap-allocated substring
+        // string_substring(str, start, len) -> heap-allocated substring.
+        // start/len are clamped to the string bounds; null str yields "".
         if (call.args.size() < 3) {
             error("string_substring requires str, start, and len arguments");
             return false;
@@ -25352,7 +25669,49 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         emit_.push(x64::Reg::RAX);  // start
         if (!generate_expr(*call.args[2])) return false;
         emit_.push(x64::Reg::RAX);  // len
-        // stack: [str, start, len]
+        // stack: [str, start, len]  (len=[rsp], start=[rsp+8], str=[rsp+16])
+
+        // --- clamp start/len into bounds ---
+        emit_.mov_load(x64::Reg::RAX, x64::Reg::RSP, 16);  // str
+        emit_.test(x64::Reg::RAX, x64::Reg::RAX);
+        std::size_t null_str = emit_.jcc_rel32(x64::Emitter::CC_E);
+        emit_.mov(x64::Reg::RCX, x64::Reg::RAX);
+        emit_inline_strlen();  // rax = total length
+
+        emit_.mov_load(x64::Reg::RDX, x64::Reg::RSP, 8);  // start
+        emit_.cmp_imm(x64::Reg::RDX, 0);
+        std::size_t start_nonneg = emit_.jcc_rel32(x64::Emitter::CC_GE);
+        emit_.xor_(x64::Reg::RDX, x64::Reg::RDX);  // negative start -> 0
+        std::size_t store_start = emit_.jmp_rel32_placeholder();
+        emit_.patch_jump(start_nonneg);
+        emit_.cmp(x64::Reg::RDX, x64::Reg::RAX);  // start vs total (both >= 0)
+        std::size_t start_ok = emit_.jcc_rel32(x64::Emitter::CC_BE);
+        emit_.mov(x64::Reg::RDX, x64::Reg::RAX);  // start = total
+        emit_.patch_jump(start_ok);
+        emit_.patch_jump(store_start);
+        emit_.mov_store(x64::Reg::RSP, 8, x64::Reg::RDX);  // clamped start
+
+        emit_.mov(x64::Reg::RCX, x64::Reg::RAX);
+        emit_.sub(x64::Reg::RCX, x64::Reg::RDX);  // rcx = remaining = total - start
+        emit_.mov_load(x64::Reg::RAX, x64::Reg::RSP, 0);  // len
+        emit_.cmp_imm(x64::Reg::RAX, 0);
+        std::size_t len_nonneg = emit_.jcc_rel32(x64::Emitter::CC_GE);
+        emit_.xor_(x64::Reg::RAX, x64::Reg::RAX);  // negative len -> 0
+        std::size_t store_len = emit_.jmp_rel32_placeholder();
+        emit_.patch_jump(len_nonneg);
+        emit_.cmp(x64::Reg::RAX, x64::Reg::RCX);  // len vs remaining
+        std::size_t len_ok = emit_.jcc_rel32(x64::Emitter::CC_BE);
+        emit_.mov(x64::Reg::RAX, x64::Reg::RCX);  // len = remaining
+        emit_.patch_jump(len_ok);
+        emit_.patch_jump(store_len);
+        emit_.mov_store(x64::Reg::RSP, 0, x64::Reg::RAX);  // clamped len
+        std::size_t to_alloc = emit_.jmp_rel32_placeholder();
+
+        emit_.patch_jump(null_str);
+        emit_.xor_(x64::Reg::RAX, x64::Reg::RAX);
+        emit_.mov_store(x64::Reg::RSP, 0, x64::Reg::RAX);  // len = 0
+        emit_.mov_store(x64::Reg::RSP, 8, x64::Reg::RAX);  // start = 0
+        emit_.patch_jump(to_alloc);
 
         // --- HeapAlloc(len + 1) ---
         emit_.mov(x64::Reg::R8, x64::Reg::RAX);  // r8 = len
@@ -25379,24 +25738,13 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         // stack: [str, start, len, buffer]
         // offsets: buffer=[rsp+0], len=[rsp+8], start=[rsp+16], str=[rsp+24]
 
-        // --- memcpy: copy len bytes from str+start to buffer ---
+        // --- memcpy: copy clamped len bytes from str+start to buffer ---
         emit_.mov(x64::Reg::RDX, x64::Reg::RAX);             // dst = buffer
         emit_.mov_load(x64::Reg::R8, x64::Reg::RSP, 8);      // r8 = len
         emit_.mov_load(x64::Reg::RCX, x64::Reg::RSP, 24);    // rcx = str
         emit_.mov_load(x64::Reg::RAX, x64::Reg::RSP, 16);    // rax = start
         emit_.add(x64::Reg::RCX, x64::Reg::RAX);              // rcx = str + start
-        std::int64_t count = 0;
-        if (try_get_i64_immediate(*call.args[2], count) && count >= 8 && count <= 64) {
-            auto copy_word = [&](std::int32_t offset) {
-                emit_.mov_load(x64::Reg::RAX, x64::Reg::RCX, offset);
-                emit_.mov_store(x64::Reg::RDX, offset, x64::Reg::RAX);
-            };
-            for (std::int32_t off = 0; off + 8 <= count; off += 8) copy_word(off);
-            if (count % 8) copy_word(static_cast<std::int32_t>(count - 8));
-            emit_.add_smart(x64::Reg::RDX, count);
-        } else {
-            emit_inline_memcpy();
-        }
+        emit_inline_memcpy();
 
         // null terminate: mov byte [rdx], 0
         emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x02); emit_.buffer().emit8(0x00);
@@ -25417,6 +25765,12 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         if (!generate_expr(*call.args[0])) return false;
         emit_.cmp_imm(x64::Reg::RAX, 0);
         std::size_t invalid = emit_.jcc_rel32(x64::Emitter::CC_L);
+        // (cap + 2) * 8 must not overflow either
+        emit_.mov_imm64(x64::Reg::RCX, 0x1ffffffffffffffdULL);  // INT64_MAX/8 - 2
+        emit_.cmp(x64::Reg::RAX, x64::Reg::RCX);
+        std::size_t cap_ok = emit_.jcc_rel32(x64::Emitter::CC_BE);
+        std::size_t invalid2 = emit_.jmp_rel32_placeholder();
+        emit_.patch_jump(cap_ok);
         emit_.push(x64::Reg::RAX);  // capacity
         emit_.add_smart(x64::Reg::RAX, 2);
         emit_.buffer().emit8(0x48); emit_.buffer().emit8(0xC1);
@@ -25443,6 +25797,7 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         emit_.patch_jump(alloc_fail);
         emit_.add_smart(x64::Reg::RSP, 8);
         emit_.patch_jump(invalid);
+        emit_.patch_jump(invalid2);
         emit_.xor_(x64::Reg::RAX, x64::Reg::RAX);
         emit_.patch_jump(done);
         return true;
@@ -26663,8 +27018,8 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         // vmovdqu ymm0, [rdx] + vpaddd ymm0, ymm0, ymm1 + vmovdqu [rcx], ymm0
         static constexpr std::array<std::uint8_t, 13> kBytes = {
             0xC5, 0xFE, 0x6F, 0x02,  // vmovdqu ymm0, [rdx]
-            0xC4, 0xC1, 0x7D, 0xFE, 0xC8,  // vpaddd ymm0, ymm0, ymm1
-            0xC5, 0xFE, 0x7F, 0x01  // vmovdqu [rcx], ymm0
+            0xC4, 0xC1, 0x7D, 0xFE, 0x08,  // vpaddd ymm1, ymm0, [r8]
+            0xC5, 0xFE, 0x7F, 0x09  // vmovdqu [rcx], ymm1
         };
         return generate_builtin_simd_ternary_ptr(call, kBytes, "simd_i32x16_add_avx2");
     }
@@ -26673,18 +27028,19 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         // vmovdqu ymm0, [rdx] + vpaddq ymm0, ymm0, ymm1 + vmovdqu [rcx], ymm0
         static constexpr std::array<std::uint8_t, 13> kBytes = {
             0xC5, 0xFE, 0x6F, 0x02,  // vmovdqu ymm0, [rdx]
-            0xC4, 0xC1, 0x7D, 0xD4, 0xC8,  // vpaddq ymm0, ymm0, ymm1
-            0xC5, 0xFE, 0x7F, 0x01  // vmovdqu [rcx], ymm0
+            0xC4, 0xC1, 0x7D, 0xD4, 0x08,  // vpaddq ymm1, ymm0, [r8]
+            0xC5, 0xFE, 0x7F, 0x09  // vmovdqu [rcx], ymm1
         };
         return generate_builtin_simd_ternary_ptr(call, kBytes, "simd_i64x8_add_avx2");
     }
 
     [[nodiscard]] bool generate_builtin_simd_i64x8_mul_avx2(const ast::CallExpr& call) {
-        // vmovdqu8 ymm0, [rdx] + vpmadd52 ymm0, ymm0, ymm1 + vmovdqu [rcx], ymm0
-        static constexpr std::array<std::uint8_t, 13> kBytes = {
-            0xC5, 0xFE, 0x6F, 0x02,  // vmovdqu ymm0, [rdx]
-            0xC4, 0xC1, 0x7D, 0xB5, 0xC8,  // vpmadd52 ymm0, ymm0, ymm1
-            0xC5, 0xFE, 0x7F, 0x01  // vmovdqu [rcx], ymm0
+        // EVEX.256 VPMADD52LUQ (no VEX encoding exists; 3-operand form needs acc zeroed)
+        static constexpr std::array<std::uint8_t, 24> kBytes = {
+            0x62, 0xF1, 0x75, 0x28, 0xEF, 0xC9,  // vpxord ymm1, ymm1, ymm1 (acc = 0)
+            0x62, 0xF1, 0x7E, 0x28, 0x6F, 0x02,  // vmovdqu32 ymm0, [rdx]
+            0x62, 0xD2, 0xFD, 0x28, 0xB4, 0x08,  // vpmadd52luq ymm1, ymm0, [r8]
+            0x62, 0xF1, 0x7E, 0x28, 0x7F, 0x09  // vmovdqu32 [rcx], ymm1
         };
         return generate_builtin_simd_ternary_ptr(call, kBytes, "simd_i64x8_mul_avx2");
     }
@@ -26694,21 +27050,22 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
     // ========================================================================
 
     [[nodiscard]] bool generate_builtin_simd_i64x8_mul_avx512(const ast::CallExpr& call) {
-        // zmm0 = [rdx], zmm0 += zmm1, store to [rcx]
-        static constexpr std::array<std::uint8_t, 18> kBytes = {
+        // 3-operand VPMADD52LUQ needs the accumulator zeroed first
+        static constexpr std::array<std::uint8_t, 24> kBytes = {
+            0x62, 0xF1, 0x75, 0x48, 0xEF, 0xC9,  // vpxord zmm1, zmm1, zmm1 (acc = 0)
             0x62, 0xF1, 0x7E, 0x48, 0x6F, 0x02,  // vmovdqu32 zmm0, [rdx]
-            0x62, 0xD1, 0xFD, 0x48, 0xB5, 0xC8,  // vpmadd52 zmm0, zmm0, zmm1
-            0x62, 0xF1, 0x7E, 0x48, 0x7F, 0x01  // vmovdqu32 [rcx], zmm0
+            0x62, 0xD2, 0xFD, 0x48, 0xB4, 0x08,  // vpmadd52luq zmm1, zmm0, [r8]
+            0x62, 0xF1, 0x7E, 0x48, 0x7F, 0x09  // vmovdqu32 [rcx], zmm1
         };
         return generate_builtin_simd_ternary_ptr(call, kBytes, "simd_i64x8_mul_avx512");
     }
 
     [[nodiscard]] bool generate_builtin_simd_i64x4_add_avx512(const ast::CallExpr& call) {
-        // zmm0 = [rdx], zmm0 += zmm1, store to [rcx]
+        // zmm1 = zmm0 + [r8], store to [rcx] (same shape as simd_i64x8_add)
         static constexpr std::array<std::uint8_t, 18> kBytes = {
             0x62, 0xF1, 0x7E, 0x48, 0x6F, 0x02,
-            0x62, 0xD1, 0x7D, 0x48, 0xD4, 0xC8,
-            0x62, 0xF1, 0x7E, 0x48, 0x7F, 0x01
+            0x62, 0xD1, 0xFD, 0x48, 0xD4, 0x08,
+            0x62, 0xF1, 0x7E, 0x48, 0x7F, 0x09
         };
         return generate_builtin_simd_ternary_ptr(call, kBytes, "simd_i64x4_add_avx512");
     }
@@ -26868,9 +27225,26 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
     }
 
     [[nodiscard]] bool generate_builtin_ffi_zero_arg(const std::string& fn_name) {
-        if (is_native_image_output() && fn_name == "get_current_process_id") {
-            emit_iat_call(iat::GetCurrentProcessId);
-            return true;
+        if (is_native_image_output()) {
+            // these must go through the output binary's own import table; embedding a
+            // host-process function pointer (the fallback below) jumps into garbage
+            // in any standalone binary.
+            if (fn_name == "get_current_process_id") {
+                emit_iat_call(iat::GetCurrentProcessId);
+                return true;
+            }
+            if (fn_name == "get_last_error") {
+                emit_iat_call(iat::GetLastError);
+                return true;
+            }
+            if (fn_name == "get_current_process") {
+                emit_iat_call(iat::GetCurrentProcess);
+                return true;
+            }
+            if (fn_name == "free_console") {
+                emit_iat_call(iat::FreeConsole);
+                return true;
+            }
         }
         void* fn_ptr = get_ffi_fn(fn_name);
         if (!fn_ptr) {
@@ -26907,6 +27281,18 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
                 }
                 emit_.sub_imm(x64::Reg::RSP, 32);
                 emit_iat_call_raw(iat::GetModuleHandleA);
+                emit_.add_smart(x64::Reg::RSP, 32);
+                return true;
+            }
+            if (fn_name == "set_console_title") {
+                if (call.args.empty()) {
+                    emit_.xor_(x64::Reg::RCX, x64::Reg::RCX);
+                } else {
+                    if (!generate_expr(*call.args[0])) return false;
+                    emit_.mov(x64::Reg::RCX, x64::Reg::RAX);
+                }
+                emit_.sub_imm(x64::Reg::RSP, 32);
+                emit_iat_call_raw(iat::SetConsoleTitleA);
                 emit_.add_smart(x64::Reg::RSP, 32);
                 return true;
             }

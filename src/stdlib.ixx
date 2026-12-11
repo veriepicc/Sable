@@ -1483,6 +1483,16 @@ function str fmt_int_pad_left(int number, int width) {
     if raw == 0 {
         return text_clone("")
     }
+    if mem.read8(raw as ptr) == 45 {
+        // '-' stays first; zero-pad the digits behind it ("-0042", not "00-42")
+        let digits = string_substring(raw, 1, string_length(raw) - 1)
+        let padded = text_pad_left(digits, width - 1, "0")
+        let out = string_append("-", padded)
+        free(digits)
+        free(padded)
+        free(raw)
+        return out
+    }
     let out = text_pad_left(raw, width, "0")
     free(raw)
     return out
@@ -8362,29 +8372,34 @@ function str text_pad_left(str text, int width, str fill) {
     if fill_len == 0 {
         return text_clone(text)
     }
-    let reps = width - len
-    if reps > (0x7FFFFFFFFFFFFFFF - 1 - len) / fill_len {
-        return text_clone(text)
-    }
-    let pad_bytes = fill_len * reps
-    let total = pad_bytes + len
-    let buf = malloc(total + 1)
+    // pad to exactly `width` bytes total: the fill pattern cycles and is
+    // truncated to fit, even when fill is longer than one character.
+    let pad_bytes = width - len
+    let buf = malloc(width + 1)
     if buf == 0 {
         return text_clone(text)
     }
-    memcpy(buf, fill as ptr, fill_len)
-    var filled = fill_len
-    while filled <= pad_bytes - filled {
-        memcpy(buf + filled, buf, filled)
-        filled *= 2
-    }
-    if filled < pad_bytes {
-        memcpy(buf + filled, buf, pad_bytes - filled)
+    var filled = 0
+    while filled < pad_bytes {
+        var chunk = fill_len
+        if chunk > pad_bytes - filled {
+            chunk = pad_bytes - filled
+        }
+        memcpy(buf + filled, fill as ptr, chunk)
+        filled = filled + chunk
+        if filled < pad_bytes {
+            var grow = filled
+            if grow > pad_bytes - filled {
+                grow = pad_bytes - filled
+            }
+            memcpy(buf + filled, buf, grow)
+            filled = filled + grow
+        }
     }
     if len > 0 {
         memcpy(buf + pad_bytes, text as ptr, len)
     }
-    mem.write8(buf + total, 0)
+    mem.write8(buf + width, 0)
     let out = make_string(buf)
     free(buf)
     return out
@@ -8400,13 +8415,10 @@ function str text_pad_right(str text, int width, str fill) {
     if fill_len == 0 {
         return text_clone(text)
     }
-    let reps = width - len
-    if reps > (0x7FFFFFFFFFFFFFFF - 1 - len) / fill_len {
-        return text_clone(text)
-    }
-    let pad_bytes = fill_len * reps
-    let total = len + pad_bytes
-    let buf = malloc(total + 1)
+    // pad to exactly `width` bytes total: the fill pattern cycles and is
+    // truncated to fit, even when fill is longer than one character.
+    let pad_bytes = width - len
+    let buf = malloc(width + 1)
     if buf == 0 {
         return text_clone(text)
     }
@@ -8414,16 +8426,24 @@ function str text_pad_right(str text, int width, str fill) {
         memcpy(buf, text as ptr, len)
     }
     let pad_dst = buf + len
-    memcpy(pad_dst, fill as ptr, fill_len)
-    var filled = fill_len
-    while filled <= pad_bytes - filled {
-        memcpy(pad_dst + filled, pad_dst, filled)
-        filled *= 2
+    var filled = 0
+    while filled < pad_bytes {
+        var chunk = fill_len
+        if chunk > pad_bytes - filled {
+            chunk = pad_bytes - filled
+        }
+        memcpy(pad_dst + filled, fill as ptr, chunk)
+        filled = filled + chunk
+        if filled < pad_bytes {
+            var grow = filled
+            if grow > pad_bytes - filled {
+                grow = pad_bytes - filled
+            }
+            memcpy(pad_dst + filled, pad_dst, grow)
+            filled = filled + grow
+        }
     }
-    if filled < pad_bytes {
-        memcpy(pad_dst + filled, pad_dst, pad_bytes - filled)
-    }
-    mem.write8(buf + total, 0)
+    mem.write8(buf + width, 0)
     let out = make_string(buf)
     free(buf)
     return out

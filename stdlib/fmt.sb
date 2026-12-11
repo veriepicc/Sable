@@ -22,6 +22,16 @@ function str fmt_int_pad_left(int number, int width) {
     if raw == 0 {
         return text_clone("")
     }
+    if mem.read8(raw as ptr) == 45 {
+        // '-' stays first; zero-pad the digits behind it ("-0042", not "00-42")
+        let digits = string_substring(raw, 1, string_length(raw) - 1)
+        let padded = text_pad_left(digits, width - 1, "0")
+        let out = string_append("-", padded)
+        free(digits)
+        free(padded)
+        free(raw)
+        return out
+    }
     let out = text_pad_left(raw, width, "0")
     free(raw)
     return out

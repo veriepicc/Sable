@@ -130,7 +130,16 @@ public:
         , filename_(filename)
         , pos_(0)
         , loc_{.line = 1, .column = 1, .offset = 0, .file = std::string(filename)}
-    {}
+    {
+        // tolerate a UTF-8 byte-order mark (common from Windows editors)
+        if (source_.size() >= 3 &&
+            static_cast<unsigned char>(source_[0]) == 0xEF &&
+            static_cast<unsigned char>(source_[1]) == 0xBB &&
+            static_cast<unsigned char>(source_[2]) == 0xBF) {
+            pos_ = 3;
+            loc_.offset = 3;
+        }
+    }
 
     Token next() {
         if (auto err = skip_whitespace()) {

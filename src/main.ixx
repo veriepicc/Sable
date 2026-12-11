@@ -128,6 +128,14 @@ void print_banner() {
 }
 
 [[nodiscard]] static std::expected<std::string, std::string> read_text_file(const std::filesystem::path& path) {
+    {
+        // ifstream|ate on a directory "succeeds" then tellg explodes into a
+        // huge allocation; reject non-regular files up front with a clean error.
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(path, ec)) {
+            return std::unexpected(std::format("cannot open file: {}", path.string()));
+        }
+    }
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) {
         return std::unexpected(std::format("cannot open file: {}", path.string()));
@@ -871,7 +879,11 @@ static void print_timing_block(std::string_view title, const std::vector<sable::
         }
         project_file = *found;
     }
-    
+
+    if (std::filesystem::is_directory(project_file)) {
+        project_file /= "sable.project";
+    }
+
     std::println("Loading project: {}", project_file.string());
     
     auto load_project_start = now();
@@ -1081,6 +1093,12 @@ export int main(int argc, char* argv[]) {
                         timings = true;
                     } else if (!arg.starts_with("-") && !project_path) {
                         project_path = arg;
+                    } else if (arg.starts_with("-")) {
+                        std::print(std::cerr, "\033[1;91merror\033[0m: unknown option '{}' (try --help)\n", arg);
+                        return 1;
+                    } else {
+                        std::print(std::cerr, "\033[1;91merror\033[0m: multiple project paths specified\n");
+                        return 1;
                     }
                 }
             }
@@ -1103,6 +1121,12 @@ export int main(int argc, char* argv[]) {
                     selected_line = static_cast<std::uint32_t>(std::stoul(argv[++i]));
                 } else if (!arg.starts_with("-") && filename.empty()) {
                     filename = arg;
+                } else if (arg.starts_with("-")) {
+                    std::print(std::cerr, "\033[1;91merror\033[0m: unknown option '{}' (try --help)\n", arg);
+                    return 1;
+                } else {
+                    std::print(std::cerr, "\033[1;91merror\033[0m: multiple input files specified\n");
+                    return 1;
                 }
             }
 
@@ -1116,6 +1140,7 @@ export int main(int argc, char* argv[]) {
 
         bool run = false;
         bool quiet = false;
+        bool kind_set_explicitly = false;
         bool timings = false;
         bool fast_mode = false;
         bool vectorize = true;
@@ -1138,17 +1163,25 @@ export int main(int argc, char* argv[]) {
                 fast_mode = true;
             } else if (arg == "--quiet" || arg == "-q") {
                 quiet = true;
-            } else if (arg == "--exe") {
-                output_kind = sable::OutputKind::Exe;
-            } else if (arg == "--dll") {
-                output_kind = sable::OutputKind::Dll;
-            } else if (arg == "--elf" || arg == "--linux") {
-                output_kind = sable::OutputKind::Elf;
-            } else if (arg == "--uefi" || arg == "--efi") {
-                output_kind = sable::OutputKind::Uefi;
-            } else if (arg == "--bios") {
-                output_kind = sable::OutputKind::Bios;
-            } else if ((arg == "-o" || arg == "--output") && i + 1 < argc) {
+            } else if (arg == "--exe" || arg == "--dll" || arg == "--elf" || arg == "--linux" ||
+                       arg == "--uefi" || arg == "--efi" || arg == "--bios") {
+                sable::OutputKind wanted =
+                    arg == "--exe" ? sable::OutputKind::Exe :
+                    arg == "--dll" ? sable::OutputKind::Dll :
+                    (arg == "--elf" || arg == "--linux") ? sable::OutputKind::Elf :
+                    (arg == "--uefi" || arg == "--efi") ? sable::OutputKind::Uefi :
+                    sable::OutputKind::Bios;
+                if (kind_set_explicitly && output_kind != wanted) {
+                    std::print(std::cerr, "\033[1;91merror\033[0m: conflicting output kinds ('{}' after another output flag)\n", arg);
+                    return 1;
+                }
+                kind_set_explicitly = true;
+                output_kind = wanted;
+            } else if (arg == "-o" || arg == "--output") {
+                if (i + 1 >= argc) {
+                    std::print(std::cerr, "\033[1;91merror\033[0m: {} requires an argument\n", arg);
+                    return 1;
+                }
                 output_override = argv[++i];
             } else if (arg == "--headless") {
                 // handled above
@@ -1196,7 +1229,14 @@ export int main(int argc, char* argv[]) {
                     return 1;
                 }
             } else if (!arg.starts_with("-")) {
+                if (!filename.empty()) {
+                    std::print(std::cerr, "\033[1;91merror\033[0m: multiple input files specified\n");
+                    return 1;
+                }
                 filename = arg;
+            } else {
+                std::print(std::cerr, "\033[1;91merror\033[0m: unknown option '{}' (try --help)\n", arg);
+                return 1;
             }
         }
 
