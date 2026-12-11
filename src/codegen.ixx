@@ -23420,15 +23420,12 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         std::vector<std::string> inline_local_names;
         inline_local_names.reserve(inline_named_regs.size());
         for (const auto& [name, reg] : inline_named_regs) {
+            (void)reg;
             if (std::none_of(info.decl->params.begin(), info.decl->params.end(), [&](const ast::Param& p) { return p.name == name; })) {
-                pending_named_register_bindings_[name] = reg;
                 inline_local_names.push_back(name);
             }
         }
         bound_stack_elision_names_.push_back({});
-        for (const auto& name : inline_local_names) {
-            bound_stack_elision_names_.back().insert(name);
-        }
 
         std::vector<std::string> param_binding_names;
         param_binding_names.reserve(info.decl->params.size());
@@ -23450,6 +23447,18 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
             bound_stack_elision_names_.pop_back();
             pop_scope();
         };
+        // evaluate every argument before installing any parameter binding.
+        // argument expressions are caller code: if param i's binding (a
+        // literal inline substitution, or an alias to its hidden arg
+        // symbol) were visible while evaluating argument j > i, a caller
+        // variable sharing an earlier parameter's name would resolve to
+        // that parameter's value instead of the caller local (e.g.
+        // add(a * c, a + b) with add's first param named `a` computed
+        // a + b with the wrong a). phase 1 only defines hidden arg
+        // symbols and evaluates/stores the arguments; phase 2 installs
+        // the param-name bindings and callee-local register bindings.
+        std::vector<char> arg_is_literal(info.decl->params.size(), 0);
+        std::vector<Symbol*> hidden_by_param(info.decl->params.size(), nullptr);
         for (std::size_t i = 0; i < info.decl->params.size(); ++i) {
             const auto& param = info.decl->params[i];
             const auto* literal = std::get_if<ast::LiteralExpr>(&call.args[i]->kind);
@@ -23459,12 +23468,13 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
                 std::ranges::none_of(info.decl->body_ref(), [&](const auto& stmt) {
                     return stmt_uses_ident_as_lvalue_or_addr(param.name, *stmt);
                 })) {
-                current_scope_->push_inline(param.name, call.args[i].get(), std::make_shared<Type>(info.param_types[i].clone()));
-                param_binding_names.push_back(param.name);
+                arg_is_literal[i] = 1;
                 continue;
             }
             std::string hidden_name = std::format("__sable_inline_arg_{}_{}", emit_.buffer().pos(), i);
             Symbol& sym = current_scope_->define(hidden_name, info.param_types[i].clone(), false);
+            hidden_by_param[i] = &sym;
+            hidden_arg_symbols.push_back(&sym);
             if (auto reg_it = inline_named_regs.find(info.decl->params[i].name); reg_it != inline_named_regs.end()) {
                 register_bindings_[&sym] = reg_it->second;
                 bound_stack_elision_names_.back().insert(hidden_name);
@@ -23515,15 +23525,30 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
                 }
             }
 
-            ast::Expr alias_expr;
-            alias_expr.kind = ast::IdentExpr{hidden_name};
-            param_binding_exprs.push_back(std::move(alias_expr));
-            current_scope_->push_inline(
-                info.decl->params[i].name,
-                &param_binding_exprs.back(),
-                std::make_shared<Type>(info.param_types[i].clone()));
-            param_binding_names.push_back(info.decl->params[i].name);
-            hidden_arg_symbols.push_back(&sym);
+        }
+
+        // phase 2: all arguments are evaluated and stored; now install the
+        // parameter bindings and the callee-local register bindings
+        for (std::size_t i = 0; i < info.decl->params.size(); ++i) {
+            const auto& param = info.decl->params[i];
+            if (arg_is_literal[i]) {
+                current_scope_->push_inline(param.name, call.args[i].get(), std::make_shared<Type>(info.param_types[i].clone()));
+            } else {
+                ast::Expr alias_expr;
+                alias_expr.kind = ast::IdentExpr{hidden_by_param[i]->name};
+                param_binding_exprs.push_back(std::move(alias_expr));
+                current_scope_->push_inline(
+                    param.name,
+                    &param_binding_exprs.back(),
+                    std::make_shared<Type>(info.param_types[i].clone()));
+            }
+            param_binding_names.push_back(param.name);
+        }
+        for (const auto& name : inline_local_names) {
+            if (auto it = inline_named_regs.find(name); it != inline_named_regs.end()) {
+                pending_named_register_bindings_[name] = it->second;
+            }
+            bound_stack_elision_names_.back().insert(name);
         }
 
         std::function<bool(const ast::Stmt&)> stmt_guarantees_return;

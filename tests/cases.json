@@ -313,6 +313,13 @@
     "ExpectedOutput": "Program returned: 3"
   },
   {
+    "kind": "run",
+    "Name": "run_inline_arg_shadow",
+    "File": "tests/run_inline_arg_shadow.sb",
+    "ExpectedExit": 0,
+    "ExpectedOutput": "Program returned: 0"
+  },
+  {
     "kind": "reject",
     "Name": "invalid_unknown_string_escape",
     "File": "tests/invalid_unknown_string_escape.sb"

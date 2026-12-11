@@ -1,0 +1,26 @@
+// inlined-call arguments are caller code: evaluating argument j must not
+// see parameter i's binding, even when a caller variable shares the
+// parameter's name. regression for add(2, a + b) / add(x, a + b) forms
+// resolving a/b to the callee's parameters instead of the caller locals.
+fn add(a: int, b: int) -> int { return (a + b) & 1099511627775 }
+
+fn main() -> int {
+    var a = 1234567
+    var b = 0
+    var c = 261867
+    let t1 = 0
+
+    if add(((((a & 1048575) * (c & 1048575)) & 1099511627775) - (t1)) & 1099511627775 & 1048575, 185991) != 833140 { return 1 }
+    if add(647149, ((((t1) & (b)) & 1099511627775) + (((a) + (b)) & 1099511627775)) & 1099511627775 & 1048575) != 833140 { return 2 }
+    if add((a & 1048575) * (c & 1048575), (a + b) & 1048575) != 48705091188 { return 3 }
+    if add(a * c, a + b) != 323293591156 { return 4 }
+
+    var p = 100
+    var q = 1
+    if add(2, p + q) != 103 { return 5 }
+    if add(p * 3, p) != 400 { return 6 }
+    if add(7, p) != 107 { return 7 }
+    if add(p, q) != 101 { return 8 }
+
+    return 0
+}
