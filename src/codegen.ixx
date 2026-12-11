@@ -22908,6 +22908,33 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         return std::nullopt;
     }
 
+    // true when every call in the expression is an inline-safe direct call
+    // (emitted inline, so no runtime call boundary is crossed) and the rest
+    // is plain reads/arithmetic -- safe to compute once into a register
+    [[nodiscard]] bool expr_is_pure_or_inline_safe_calls(const ast::Expr& expr) const {
+        return std::visit(overloaded{
+            [&](const ast::LiteralExpr&) { return true; },
+            [&](const ast::IdentExpr&) { return true; },
+            [&](const ast::UnaryExpr& e) { return expr_is_pure_or_inline_safe_calls(*e.operand); },
+            [&](const ast::BinaryExpr& e) {
+                return expr_is_pure_or_inline_safe_calls(*e.lhs) && expr_is_pure_or_inline_safe_calls(*e.rhs);
+            },
+            [&](const ast::IndexExpr& e) {
+                return expr_is_pure_or_inline_safe_calls(*e.base) && expr_is_pure_or_inline_safe_calls(*e.index);
+            },
+            [&](const ast::FieldExpr& e) { return expr_is_pure_or_inline_safe_calls(*e.base); },
+            [&](const ast::CastExpr& e) { return expr_is_pure_or_inline_safe_calls(*e.expr); },
+            [&](const ast::CallExpr& e) {
+                if (!is_inline_safe_direct_call_expr(expr)) return false;
+                for (const auto& arg : e.args) {
+                    if (!expr_is_pure_or_inline_safe_calls(*arg)) return false;
+                }
+                return true;
+            },
+            [&](const auto&) { return false; },
+        }, expr.kind);
+    }
+
     [[nodiscard]] bool can_registerize_immutable_let_init(const ast::Expr& expr) const {
         if (expr_is_struct_value(expr)) {
             return false;
@@ -22915,8 +22942,13 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         if (expr_is_side_effect_free(expr) && can_generate_pure_expr(expr)) {
             return true;
         }
+        if (is_inline_safe_direct_call_expr(expr)) {
+            return true;
+        }
 
-        return is_inline_safe_direct_call_expr(expr);
+        // composed expressions over inline-safe calls, e.g.
+        // `let m = (mix(i, 17) & 7) - 3`: computed once, held in a register
+        return expr_is_pure_or_inline_safe_calls(expr);
     }
 
     [[nodiscard]] bool is_inline_safe_direct_call_expr(const ast::Expr& expr) const {
@@ -23106,26 +23138,29 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
                 return false;
             };
 
-            bool binding_ok = true;
-            for (const auto& param : info.decl->params) {
+            // bind as many params/locals as registers allow and keep the
+            // partial result: unbound params take the RAX/stack path and
+            // unbound locals keep stack slots, both already supported below.
+            // discarding every binding on the first failure forced whole
+            // callee bodies onto the stack whenever the caller held a few
+            // register-bound temporaries across the inlined call.
+            // literal args are push_inline'd later and need no register.
+            for (std::size_t pi = 0; pi < info.decl->params.size(); ++pi) {
+                const auto& param = info.decl->params[pi];
+                if (pi < call.args.size() && call.args[pi]->is<ast::LiteralExpr>()) {
+                    continue;
+                }
                 if (!try_bind_name(param.name)) {
-                    binding_ok = false;
                     break;
                 }
             }
-            if (binding_ok) {
-                for (const auto& [name, _] : inline_plan.local_regs) {
-                    if (inline_named_regs.contains(name)) {
-                        continue;
-                    }
-                    if (!try_bind_name(name)) {
-                        binding_ok = false;
-                        break;
-                    }
+            for (const auto& [name, _] : inline_plan.local_regs) {
+                if (inline_named_regs.contains(name)) {
+                    continue;
                 }
-            }
-            if (!binding_ok) {
-                inline_named_regs.clear();
+                if (!try_bind_name(name)) {
+                    break;
+                }
             }
         }
 
