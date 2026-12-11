@@ -65,11 +65,25 @@ std::string format_error(const RichError& err) {
     std::string padding(line_num.size(), ' ');
     
     if (!err.source_line.empty()) {
+        // window very long lines around the highlight instead of printing
+        // the whole line (pathological single-line files made each
+        // diagnostic hundreds of KB, times potentially many errors)
+        constexpr std::size_t MAX_EXCERPT = 240;
+        std::string_view excerpt = err.source_line;
+        std::size_t underline_col = err.highlight_start > 0 ? err.highlight_start - 1 : 0;
+        if (excerpt.size() > MAX_EXCERPT) {
+            std::size_t start = underline_col > 60 ? underline_col - 60 : 0;
+            if (start + MAX_EXCERPT > excerpt.size()) {
+                start = excerpt.size() - MAX_EXCERPT;
+            }
+            underline_col -= start;
+            excerpt = excerpt.substr(start, MAX_EXCERPT);
+        }
         out += std::format(" {} {}|{}\n", padding, color::blue, color::reset);
-        out += std::format(" {}{}{} |{} {}\n", 
-            color::blue, line_num, color::reset, color::reset, err.source_line);
-        
-        std::string underline(err.highlight_start > 0 ? err.highlight_start - 1 : 0, ' ');
+        out += std::format(" {}{}{} |{} {}\n",
+            color::blue, line_num, color::reset, color::reset, excerpt);
+
+        std::string underline(underline_col, ' ');
         std::string carets(std::max(err.highlight_len, std::size_t(1)), '^');
         out += std::format(" {} {}|{} {}{}{}{}\n",
             padding, color::blue, color::reset,

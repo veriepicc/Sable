@@ -62,7 +62,7 @@ public:
 
         if (validate_ast) {
             for (const auto& issue : ast::validate_module(mod)) {
-                errors_.push_back(ParseError{
+                push_parse_error(ParseError{
                     .message = issue.message,
                     .loc = issue.loc
                 });
@@ -114,7 +114,7 @@ public:
 
         if (found_project) {
             for (const auto& issue : ast::validate_project_decl(project, project_loc)) {
-                errors_.push_back(ParseError{
+                push_parse_error(ParseError{
                     .message = issue.message,
                     .loc = issue.loc
                 });
@@ -144,6 +144,12 @@ private:
     std::size_t loop_counter_;
     std::size_t max_iterations_;
     bool safeguard_triggered_ = false;
+    bool errors_capped_ = false;
+    // pathological inputs (e.g. 200k unmatched parens on one line) can
+    // otherwise manufacture ~100k recovery errors, each later printed with
+    // a full source-line excerpt -- gigabytes of diagnostics for a 400KB
+    // file. cap stored errors; the first ones carry the useful signal.
+    static constexpr std::size_t MAX_STORED_ERRORS = 50;
     std::size_t stmt_depth_ = 0;
     std::size_t expr_depth_ = 0;
     static constexpr std::size_t MAX_PARSE_NESTING = 256;
@@ -515,17 +521,31 @@ private:
         return message;
     }
 
+    void push_parse_error(ParseError&& e) {
+        if (errors_.size() >= MAX_STORED_ERRORS) {
+            if (!errors_capped_) {
+                errors_capped_ = true;
+                errors_.push_back(ParseError{
+                    .message = "too many errors; further diagnostics suppressed",
+                    .loc = e.loc
+                });
+            }
+            return;
+        }
+        errors_.push_back(std::move(e));
+    }
+
     void error(std::string_view message) {
         std::string full(message);
         full += std::format(", found {}", describe_token(current()));
-        errors_.push_back(ParseError{
+        push_parse_error(ParseError{
             .message = std::move(full),
             .loc = current().loc
         });
     }
 
     void error_at(const SourceLoc& loc, std::string_view message) {
-        errors_.push_back(ParseError{
+        push_parse_error(ParseError{
             .message = std::string(message),
             .loc = loc
         });

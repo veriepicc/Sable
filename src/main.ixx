@@ -821,10 +821,20 @@ static void print_timing_block(std::string_view title, const std::vector<sable::
                 std::print(std::cerr, "\033[1;91minternal error\033[0m: compilation failed without a diagnostic\n");
                 return 1;
             }
+            // cap printed diagnostics: a pathological file can carry very
+            // many stored errors, and each excerpt below costs a full
+            // source-line copy plus column-width caret padding
+            constexpr std::size_t MAX_PRINTED_ERRORS = 50;
+            std::size_t printed_errors = 0;
             for (const auto& err : result.errors) {
+                if (printed_errors >= MAX_PRINTED_ERRORS) {
+                    std::print(std::cerr, "... and {} more errors (suppressed)\n", result.errors.size() - printed_errors);
+                    break;
+                }
+                ++printed_errors;
                 // try to extract file:line:col from error string
                 std::print(std::cerr, "{}\n", err);
-                
+
                 std::size_t first_colon = err.find(':');
                 if (first_colon != std::string::npos) {
                     std::size_t second_colon = err.find(':', first_colon + 1);
@@ -833,15 +843,31 @@ static void print_timing_block(std::string_view title, const std::vector<sable::
                             std::size_t line_num = std::stoull(err.substr(first_colon + 1, second_colon - first_colon - 1));
                             std::string src_line = sable::get_source_line(source, line_num);
                             if (!src_line.empty()) {
+                                std::size_t col = 0;
+                                std::size_t third_colon = err.find(':', second_colon + 1);
+                                if (third_colon != std::string::npos) {
+                                    col = std::stoull(err.substr(second_colon + 1, third_colon - second_colon - 1));
+                                }
+                                // window long lines around the error column
+                                // instead of printing (and padding to) the
+                                // whole line -- a 400KB single-line file made
+                                // each diagnostic ~800KB
+                                constexpr std::size_t MAX_EXCERPT = 240;
+                                std::size_t caret_col = col > 0 ? col - 1 : 0;
+                                if (src_line.size() > MAX_EXCERPT) {
+                                    std::size_t start = caret_col > 60 ? caret_col - 60 : 0;
+                                    if (start + MAX_EXCERPT > src_line.size()) {
+                                        start = src_line.size() - MAX_EXCERPT;
+                                    }
+                                    caret_col -= start;
+                                    src_line = src_line.substr(start, MAX_EXCERPT);
+                                }
                                 std::string line_str = std::format("{}", line_num);
                                 std::string padding(line_str.size(), ' ');
                                 std::print(std::cerr, " {} \033[34m|\033[0m\n", padding);
                                 std::print(std::cerr, " \033[34m{}\033[0m \033[34m|\033[0m {}\n", line_str, src_line);
-                                
-                                std::size_t third_colon = err.find(':', second_colon + 1);
                                 if (third_colon != std::string::npos) {
-                                    std::size_t col = std::stoull(err.substr(second_colon + 1, third_colon - second_colon - 1));
-                                    std::string spaces(col > 0 ? col - 1 : 0, ' ');
+                                    std::string spaces(caret_col, ' ');
                                     std::print(std::cerr, " {} \033[34m|\033[0m {}\033[91m^\033[0m\n", padding, spaces);
                                 }
                             }
