@@ -24030,7 +24030,62 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         (void)is_f32; // float values in RAX are canonicalized f64 bits
         emit_.push(x64::Reg::RDI);
         emit_.push(x64::Reg::RSI);
-        emit_.sub_imm(x64::Reg::RSP, 64);
+        // 1024-byte frame: the huge-magnitude path below keeps base-2^53 limbs
+        // limbs at [rsp+0x40]; the common path only touches [rsp+0x20..0x40]
+        emit_.sub_imm(x64::Reg::RSP, 1024);
+
+        // non-finite check: exponent field all ones -> inf/nan. without this
+        // cvttsd2si yields the indefinite value and the printer emits garbage
+        // digits (9223372036854775808.775808) for inf, nan and |x| >= 2^63.
+        std::vector<std::size_t> tail_jumps;
+        std::vector<std::size_t> print_jumps;
+        emit_.mov(x64::Reg::RCX, x64::Reg::RAX);
+        emit_.mov_imm64(x64::Reg::RDX, 0x7FF0000000000000ULL);
+        emit_.and_(x64::Reg::RCX, x64::Reg::RDX);
+        emit_.cmp(x64::Reg::RCX, x64::Reg::RDX);
+        std::size_t finite_ok = emit_.jcc_rel32(x64::Emitter::CC_NE);
+        emit_.mov(x64::Reg::RCX, x64::Reg::RAX);
+        emit_.mov_imm64(x64::Reg::RDX, 0x000FFFFFFFFFFFFFULL);
+        emit_.and_(x64::Reg::RCX, x64::Reg::RDX);
+        emit_.cmp_imm(x64::Reg::RCX, 0);
+        std::size_t is_inf = emit_.jcc_rel32(x64::Emitter::CC_E);
+        // nan: "-nan" if the sign bit is set, else "nan"
+        emit_.test(x64::Reg::RAX, x64::Reg::RAX);
+        std::size_t nan_plain = emit_.jcc_rel32(x64::Emitter::CC_NS);
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x20); emit_.buffer().emit8(0x2D); // mov byte [rsp+0x20], '-'
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x21); emit_.buffer().emit8(0x6E); // 'n'
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x22); emit_.buffer().emit8(0x61); // 'a'
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x23); emit_.buffer().emit8(0x6E); // 'n'
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x00); // 0
+        print_jumps.push_back(emit_.jmp_rel32_placeholder());
+        emit_.patch_jump(nan_plain);
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x20); emit_.buffer().emit8(0x6E); // 'n'
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x21); emit_.buffer().emit8(0x61); // 'a'
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x22); emit_.buffer().emit8(0x6E); // 'n'
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x23); emit_.buffer().emit8(0x00); // 0
+        print_jumps.push_back(emit_.jmp_rel32_placeholder());
+        emit_.patch_jump(is_inf);
+        // inf: "-inf" if the sign bit is set, else "inf"
+        emit_.test(x64::Reg::RAX, x64::Reg::RAX);
+        std::size_t inf_plain = emit_.jcc_rel32(x64::Emitter::CC_NS);
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x20); emit_.buffer().emit8(0x2D); // '-'
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x21); emit_.buffer().emit8(0x69); // 'i'
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x22); emit_.buffer().emit8(0x6E); // 'n'
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x23); emit_.buffer().emit8(0x66); // 'f'
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x00); // 0
+        print_jumps.push_back(emit_.jmp_rel32_placeholder());
+        emit_.patch_jump(inf_plain);
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x20); emit_.buffer().emit8(0x69); // 'i'
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x21); emit_.buffer().emit8(0x6E); // 'n'
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x22); emit_.buffer().emit8(0x66); // 'f'
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x23); emit_.buffer().emit8(0x00); // 0
+        print_jumps.push_back(emit_.jmp_rel32_placeholder());
+        // print the non-finite string, then join the shared tail (newline)
+        for (std::size_t print_site : print_jumps) { emit_.patch_jump(print_site); }
+        emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x8D); emit_.buffer().emit8(0x4C); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x20); // lea rcx, [rsp+0x20]
+        emit_startup_call(print_offset_);
+        tail_jumps.push_back(emit_.jmp_rel32_placeholder());
+        emit_.patch_jump(finite_ok);
 
         emit_.buffer().emit8(0x4D); emit_.buffer().emit8(0x31); emit_.buffer().emit8(0xC9); // xor r9, r9
         emit_.test(x64::Reg::RAX, x64::Reg::RAX);
@@ -24041,6 +24096,140 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         emit_.patch_jump(jns_pos);
 
         emit_.buffer().emit8(0x66); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x6E); emit_.buffer().emit8(0xC0); // movq xmm0, rax
+        // |x| >= 2^63 overflows cvttsd2si: split into u64 limbs (base 2^53,
+        // exact power-of-two scaling) and print limbwise. frac is .000000 --
+        // at this magnitude the double spacing exceeds 1, so it is exact.
+        emit_.mov_imm64(x64::Reg::RAX, 0x43E0000000000000ULL); // 2^63
+        emit_.buffer().emit8(0x66); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x6E); emit_.buffer().emit8(0xC8); // movq xmm1, rax
+        emit_.buffer().emit8(0x66); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x2F); emit_.buffer().emit8(0xC1); // comisd xmm0, xmm1
+        std::size_t normal_path = emit_.jcc_rel32(x64::Emitter::CC_B);
+        emit_.xor_(x64::Reg::RSI, x64::Reg::RSI);  // limb count (lower limbs)
+        std::size_t limb_loop = emit_.buffer().pos();
+        emit_.note_jump_target(limb_loop);
+        emit_.mov_imm64(x64::Reg::RAX, 0x4340000000000000ULL); // 2^64
+        emit_.buffer().emit8(0x66); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x6E); emit_.buffer().emit8(0xC8); // movq xmm1, rax
+        emit_.buffer().emit8(0x66); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x2F); emit_.buffer().emit8(0xC1); // comisd xmm0, xmm1
+        std::size_t limb_final = emit_.jcc_rel32(x64::Emitter::CC_B);
+        emit_.buffer().emit8(0x66); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x28); emit_.buffer().emit8(0xD0); // movapd xmm2, xmm0
+        emit_.mov_imm64(x64::Reg::RAX, 0x3CA0000000000000ULL); // 2^-64
+        emit_.buffer().emit8(0x66); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x6E); emit_.buffer().emit8(0xC8); // movq xmm1, rax
+        emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x59); emit_.buffer().emit8(0xC1); // mulsd xmm0, xmm1 (x * 2^-64)
+        emit_.buffer().emit8(0x66); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x3A); emit_.buffer().emit8(0x0B); emit_.buffer().emit8(0xC0); emit_.buffer().emit8(0x03); // roundsd xmm0, xmm0, 3 (trunc -> q)
+        emit_.buffer().emit8(0x66); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x28); emit_.buffer().emit8(0xD8); // movapd xmm3, xmm0 (save q)
+        emit_.mov_imm64(x64::Reg::RAX, 0x4340000000000000ULL); // 2^64
+        emit_.buffer().emit8(0x66); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x6E); emit_.buffer().emit8(0xC8); // movq xmm1, rax
+        emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x59); emit_.buffer().emit8(0xC1); // mulsd xmm0, xmm1 (q * 2^64)
+        emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x5C); emit_.buffer().emit8(0xD0); // subsd xmm2, xmm0 (r = x - q*2^64)
+        // convert r (xmm2, 0 <= r < 2^64) to u64 in r10 via the signed trick:
+        // legacy SSE has no unsigned cvttsd2usi; subtract 2^63, convert
+        // signed, then set the top bit when the value was above 2^63
+        emit_.mov_imm64(x64::Reg::RAX, 0x43E0000000000000ULL); // 2^63
+        emit_.buffer().emit8(0x66); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x6E); emit_.buffer().emit8(0xC8); // movq xmm1, rax
+        emit_.buffer().emit8(0x66); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x2F); emit_.buffer().emit8(0xD1); // comisd xmm2, xmm1
+        std::size_t limb_signed = emit_.jcc_rel32(x64::Emitter::CC_B);
+        emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x5C); emit_.buffer().emit8(0xD1); // subsd xmm2, xmm1
+        emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x4C); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x2C); emit_.buffer().emit8(0xD2); // cvttsd2si r10, xmm2
+        emit_.mov_imm64(x64::Reg::RCX, 0x8000000000000000ULL);
+        emit_.or_(x64::Reg::R10, x64::Reg::RCX);
+        std::size_t limb_done = emit_.jmp_rel32_placeholder();
+        emit_.patch_jump(limb_signed);
+        emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x4C); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x2C); emit_.buffer().emit8(0xD2); // cvttsd2si r10, xmm2
+        emit_.patch_jump(limb_done);
+        emit_.mov_store_scaled(x64::Reg::RSP, x64::Reg::RSI, 8, x64::Reg::R10, 0x40);  // limbs[count] = r (base 2^53)
+        emit_.add_smart(x64::Reg::RSI, 1);
+        emit_.buffer().emit8(0x66); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x28); emit_.buffer().emit8(0xC3); // movapd xmm0, xmm3 (x = q)
+        emit_jmp_rel32_to(limb_loop);
+        emit_.patch_jump(limb_final);
+        // top limb: same signed-trick u64 conversion of xmm0 into rax
+        emit_.mov_imm64(x64::Reg::RCX, 0x43E0000000000000ULL); // 2^63
+        emit_.buffer().emit8(0x66); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x6E); emit_.buffer().emit8(0xC9); // movq xmm1, rcx
+        emit_.buffer().emit8(0x66); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x2F); emit_.buffer().emit8(0xC1); // comisd xmm0, xmm1
+        std::size_t top_signed = emit_.jcc_rel32(x64::Emitter::CC_B);
+        emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x5C); emit_.buffer().emit8(0xC1); // subsd xmm0, xmm1
+        emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x2C); emit_.buffer().emit8(0xC0); // cvttsd2si rax, xmm0
+        emit_.mov_imm64(x64::Reg::RCX, 0x8000000000000000ULL);
+        emit_.or_(x64::Reg::RAX, x64::Reg::RCX);
+        std::size_t top_done = emit_.jmp_rel32_placeholder();
+        emit_.patch_jump(top_signed);
+        emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x2C); emit_.buffer().emit8(0xC0); // cvttsd2si rax, xmm0
+        emit_.patch_jump(top_done);
+        emit_.mov_store_scaled(x64::Reg::RSP, x64::Reg::RSI, 8, x64::Reg::RAX, 0x40);  // limbs[count] = top
+        // convert base-2^53 limbs to decimal digits (built backwards from
+        // [rsp+0x3F0]) by repeatedly dividing the limb array by 10. rsi =
+        // top limb index on entry; no calls happen inside the conversion,
+        // so registers survive. sign flag (r9) is parked in memory first.
+        emit_.mov_store(x64::Reg::RSP, 0x10, x64::Reg::R9);  // park sign flag
+        emit_.lea(x64::Reg::RDI, x64::Reg::RSP, 0x3F0);
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x07); emit_.buffer().emit8(0x00); // mov byte [rdi], 0
+        emit_.buffer().emit8(0xB9); emit_.buffer().emit32(10); // mov ecx, 10
+        std::size_t conv_outer = emit_.buffer().pos();
+        emit_.note_jump_target(conv_outer);
+        emit_.xor_32(x64::Reg::R8, x64::Reg::R8);  // carry = 0
+        emit_.mov(x64::Reg::R9, x64::Reg::RSI);    // i = top
+        std::size_t conv_inner = emit_.buffer().pos();
+        emit_.note_jump_target(conv_inner);
+        emit_.mov_load_scaled(x64::Reg::RAX, x64::Reg::RSP, x64::Reg::R9, 8, 0x40);  // limb
+        emit_.mov(x64::Reg::R10, x64::Reg::R8);
+        emit_.shl_imm(x64::Reg::R10, 53);
+        emit_.add(x64::Reg::RAX, x64::Reg::R10);  // cur = limb + carry * 2^53 (< 2^57)
+        emit_.xor_32(x64::Reg::EDX, x64::Reg::EDX);
+        emit_.buffer().emit8(0x48); emit_.buffer().emit8(0xF7); emit_.buffer().emit8(0xF1); // div rcx
+        emit_.mov_store_scaled(x64::Reg::RSP, x64::Reg::R9, 8, x64::Reg::RAX, 0x40);
+        emit_.mov(x64::Reg::R8, x64::Reg::RDX);  // carry = remainder (the digit contribution)
+        emit_.dec(x64::Reg::R9);
+        emit_.jcc_rel32_to(x64::Emitter::CC_NS, conv_inner);
+        emit_.dec(x64::Reg::RDI);
+        emit_.mov(x64::Reg::R10, x64::Reg::R8);
+        emit_.add_smart(x64::Reg::R10, 48);  // '0'
+        emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x88); emit_.buffer().emit8(0x17); // mov [rdi], r10b
+        // shrink top while the top limb divided to zero
+        std::size_t conv_shrink = emit_.buffer().pos();
+        emit_.note_jump_target(conv_shrink);
+        emit_.cmp_imm(x64::Reg::RSI, 0);
+        std::size_t conv_check0 = emit_.jcc_rel32(x64::Emitter::CC_E);
+        emit_.mov_load_scaled(x64::Reg::RAX, x64::Reg::RSP, x64::Reg::RSI, 8, 0x40);
+        emit_.test(x64::Reg::RAX, x64::Reg::RAX);
+        std::size_t conv_more = emit_.jcc_rel32(x64::Emitter::CC_NE);
+        emit_.dec(x64::Reg::RSI);
+        emit_jmp_rel32_to(conv_shrink);
+        emit_.patch_jump(conv_more);
+        emit_jmp_rel32_to(conv_outer);
+        emit_.patch_jump(conv_check0);
+        emit_.mov_load(x64::Reg::RAX, x64::Reg::RSP, 0x40);  // limbs[0]
+        emit_.test(x64::Reg::RAX, x64::Reg::RAX);
+        std::size_t conv_notdone = emit_.jcc_rel32(x64::Emitter::CC_NE);
+        std::size_t conv_done = emit_.jmp_rel32_placeholder();
+        emit_.patch_jump(conv_notdone);
+        emit_jmp_rel32_to(conv_outer);
+        emit_.patch_jump(conv_done);
+        emit_.mov_store(x64::Reg::RSP, 0x18, x64::Reg::RDI);  // digit string ptr
+        // sign
+        emit_.mov_load(x64::Reg::R10, x64::Reg::RSP, 0x10);
+        emit_.test(x64::Reg::R10, x64::Reg::R10);
+        std::size_t huge_no_sign = emit_.jcc_rel32(x64::Emitter::CC_E);
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x20); emit_.buffer().emit8(0x2D); // '-'
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x21); emit_.buffer().emit8(0x00); // 0
+        emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x8D); emit_.buffer().emit8(0x4C); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x20); // lea rcx, [rsp+0x20]
+        emit_startup_call(print_offset_);
+        emit_.patch_jump(huge_no_sign);
+        emit_.mov_load(x64::Reg::RCX, x64::Reg::RSP, 0x18);  // digit string
+        emit_startup_call(print_offset_);
+        // "." + "000000"
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x20); emit_.buffer().emit8(0x2E); // '.'
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x21); emit_.buffer().emit8(0x00); // 0
+        emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x8D); emit_.buffer().emit8(0x4C); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x20); // lea rcx, [rsp+0x20]
+        emit_startup_call(print_offset_);
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x20); emit_.buffer().emit8(0x30); // '0'
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x21); emit_.buffer().emit8(0x30); // '0'
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x22); emit_.buffer().emit8(0x30); // '0'
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x23); emit_.buffer().emit8(0x30); // '0'
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x30); // '0'
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x25); emit_.buffer().emit8(0x30); // '0'
+        emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x26); emit_.buffer().emit8(0x00); // 0
+        emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x8D); emit_.buffer().emit8(0x4C); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x20); // lea rcx, [rsp+0x20]
+        emit_startup_call(print_offset_);
+        tail_jumps.push_back(emit_.jmp_rel32_placeholder());
+        emit_.patch_jump(normal_path);
         emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x4C); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x2C); emit_.buffer().emit8(0xC0); // cvttsd2si r8, xmm0
         emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x49); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x2A); emit_.buffer().emit8(0xC8); // cvtsi2sd xmm1, r8
         emit_.buffer().emit8(0xF2); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0x5C); emit_.buffer().emit8(0xC1); // subsd xmm0, xmm1
@@ -24100,11 +24289,12 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         emit_.buffer().emit8(0x48); emit_.buffer().emit8(0xFF); emit_.buffer().emit8(0xC7); // inc rdi
         emit_.mov(x64::Reg::RCX, x64::Reg::RDI);
         emit_startup_call(print_offset_);
+        for (std::size_t tail_site : tail_jumps) { emit_.patch_jump(tail_site); }
         emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x20); emit_.buffer().emit8(0x0A);
         emit_.buffer().emit8(0xC6); emit_.buffer().emit8(0x44); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x21); emit_.buffer().emit8(0x00);
         emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x8D); emit_.buffer().emit8(0x4C); emit_.buffer().emit8(0x24); emit_.buffer().emit8(0x20);
         emit_startup_call(print_offset_);
-        emit_.add_smart(x64::Reg::RSP, 64);
+        emit_.add_smart(x64::Reg::RSP, 1024);
         emit_.pop(x64::Reg::RSI);
         emit_.pop(x64::Reg::RDI);
         emit_.mov_imm32(x64::Reg::RAX, 0);
