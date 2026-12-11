@@ -23138,29 +23138,26 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
                 return false;
             };
 
-            // bind as many params/locals as registers allow and keep the
-            // partial result: unbound params take the RAX/stack path and
-            // unbound locals keep stack slots, both already supported below.
-            // discarding every binding on the first failure forced whole
-            // callee bodies onto the stack whenever the caller held a few
-            // register-bound temporaries across the inlined call.
-            // literal args are push_inline'd later and need no register.
-            for (std::size_t pi = 0; pi < info.decl->params.size(); ++pi) {
-                const auto& param = info.decl->params[pi];
-                if (pi < call.args.size() && call.args[pi]->is<ast::LiteralExpr>()) {
-                    continue;
-                }
+            bool binding_ok = true;
+            for (const auto& param : info.decl->params) {
                 if (!try_bind_name(param.name)) {
+                    binding_ok = false;
                     break;
                 }
             }
-            for (const auto& [name, _] : inline_plan.local_regs) {
-                if (inline_named_regs.contains(name)) {
-                    continue;
+            if (binding_ok) {
+                for (const auto& [name, _] : inline_plan.local_regs) {
+                    if (inline_named_regs.contains(name)) {
+                        continue;
+                    }
+                    if (!try_bind_name(name)) {
+                        binding_ok = false;
+                        break;
+                    }
                 }
-                if (!try_bind_name(name)) {
-                    break;
-                }
+            }
+            if (!binding_ok) {
+                inline_named_regs.clear();
             }
         }
 
