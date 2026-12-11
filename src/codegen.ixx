@@ -9428,7 +9428,10 @@ private:
         auto callee = std::make_unique<ast::Expr>();
         auto size = std::make_unique<ast::Expr>();
         callee->kind = ast::IdentExpr{"malloc"};
-        size->kind = ast::LiteralExpr{bytes};
+        // NOTE: must go through make_i64_literal so the literal carries an
+        // i64 type; a bare aggregate leaves `type` defaulted to Void, which
+        // type inference (and now the void-operand checks) rightly reject.
+        size->kind = make_i64_literal(bytes);
         ast::CallExpr alloc{std::move(callee), {}};
         alloc.args.push_back(std::move(size));
         call->kind = std::move(alloc);
