@@ -1,0 +1,90 @@
+import mem
+
+fn fill32(p: ptr, n: int, base: int) -> int {
+    for i in range(0, n) {
+        mem.write32(p + i * 4, base + i * 3 + 1)
+    }
+    return 0
+}
+
+fn fill64(p: ptr, n: int, base: int) -> int {
+    for i in range(0, n) {
+        mem.write(p + i * 8, base + i * 5 + 2)
+    }
+    return 0
+}
+
+fn main() -> int {
+    let a = mem.make_zero(64)
+    let b = mem.make_zero(64)
+    let o = mem.make_zero(64)
+    if a == 0 or b == 0 or o == 0 { return 90 }
+
+    if simd_has_avx2() != 0 {
+        // i32x8 add/sub/mul/splat
+        fill32(a, 8, 10)
+        fill32(b, 8, 100)
+        simd_i32x8_add(o, a, b)
+        for i in range(0, 8) { if mem.read32(o + i * 4) != (10 + i * 3 + 1) + (100 + i * 3 + 1) { return 1 } }
+        simd_i32x8_sub(o, a, b)
+        for i in range(0, 8) { if mem.read32(o + i * 4) != (((10 + i * 3 + 1) - (100 + i * 3 + 1)) & 4294967295) { return 2 } }
+        simd_i32x8_mul(o, a, b)
+        for i in range(0, 8) { if mem.read32(o + i * 4) != (10 + i * 3 + 1) * (100 + i * 3 + 1) { return 3 } }
+        simd_i32x8_splat(o, 77)
+        for i in range(0, 8) { if mem.read32(o + i * 4) != 77 { return 4 } }
+
+        // i32x16 add/sub/mul/splat + avx2 forced add
+        fill32(a, 16, 20)
+        fill32(b, 16, 200)
+        simd_i32x16_add(o, a, b)
+        for i in range(0, 16) { if mem.read32(o + i * 4) != (20 + i * 3 + 1) + (200 + i * 3 + 1) { return 5 } }
+        simd_i32x16_sub(o, a, b)
+        for i in range(0, 16) { if mem.read32(o + i * 4) != (((20 + i * 3 + 1) - (200 + i * 3 + 1)) & 4294967295) { return 6 } }
+        simd_i32x16_mul(o, a, b)
+        for i in range(0, 16) { if mem.read32(o + i * 4) != (20 + i * 3 + 1) * (200 + i * 3 + 1) { return 7 } }
+        simd_i32x16_splat(o, 55)
+        for i in range(0, 16) { if mem.read32(o + i * 4) != 55 { return 8 } }
+        simd_i32x16_add_avx2(o, a, b)
+        for i in range(0, 16) { if mem.read32(o + i * 4) != (20 + i * 3 + 1) + (200 + i * 3 + 1) { return 9 } }
+
+        // i64x4 add/sub/splat
+        fill64(a, 4, 1000)
+        fill64(b, 4, 5000)
+        simd_i64x4_add(o, a, b)
+        for i in range(0, 4) { if mem.read(o + i * 8) != (1000 + i * 5 + 2) + (5000 + i * 5 + 2) { return 10 } }
+        simd_i64x4_sub(o, a, b)
+        for i in range(0, 4) { if mem.read(o + i * 8) != (1000 + i * 5 + 2) - (5000 + i * 5 + 2) { return 11 } }
+        simd_i64x4_splat(o, 99)
+        for i in range(0, 4) { if mem.read(o + i * 8) != 99 { return 12 } }
+
+        // i64x8 add/sub/splat + avx2 add/mul
+        fill64(a, 8, 3000)
+        fill64(b, 8, 7000)
+        simd_i64x8_add(o, a, b)
+        for i in range(0, 8) { if mem.read(o + i * 8) != (3000 + i * 5 + 2) + (7000 + i * 5 + 2) { return 13 } }
+        simd_i64x8_sub(o, a, b)
+        for i in range(0, 8) { if mem.read(o + i * 8) != (3000 + i * 5 + 2) - (7000 + i * 5 + 2) { return 14 } }
+        simd_i64x8_splat(o, 33)
+        for i in range(0, 8) { if mem.read(o + i * 8) != 33 { return 15 } }
+        simd_i64x8_add_avx2(o, a, b)
+        for i in range(0, 8) { if mem.read(o + i * 8) != (3000 + i * 5 + 2) + (7000 + i * 5 + 2) { return 16 } }
+        simd_i64x8_mul_avx2(o, a, b)
+        for i in range(0, 8) { if mem.read(o + i * 8) != (3000 + i * 5 + 2) * (7000 + i * 5 + 2) { return 17 } }
+    }
+
+    if simd_has_avx512f() != 0 {
+        fill64(a, 8, 3000)
+        fill64(b, 8, 7000)
+        simd_i64x8_mul_avx512(o, a, b)
+        for i in range(0, 8) { if mem.read(o + i * 8) != (3000 + i * 5 + 2) * (7000 + i * 5 + 2) { return 21 } }
+        fill64(a, 4, 1000)
+        fill64(b, 4, 5000)
+        simd_i64x4_add_avx512(o, a, b)
+        for i in range(0, 4) { if mem.read(o + i * 8) != (1000 + i * 5 + 2) + (5000 + i * 5 + 2) { return 22 } }
+    }
+
+    free(a)
+    free(b)
+    free(o)
+    return 0
+}

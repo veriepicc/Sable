@@ -27721,32 +27721,43 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
     // ========================================================================
 
     [[nodiscard]] bool generate_builtin_simd_i32x16_add_avx2(const ast::CallExpr& call) {
-        // vmovdqu ymm0, [rdx] + vpaddd ymm0, ymm0, ymm1 + vmovdqu [rcx], ymm0
-        static constexpr std::array<std::uint8_t, 13> kBytes = {
+        // two 256-bit halves: 16 lanes = 64 bytes, one ymm only covers half
+        static constexpr std::array<std::uint8_t, 29> kBytes = {
             0xC5, 0xFE, 0x6F, 0x02,  // vmovdqu ymm0, [rdx]
             0xC4, 0xC1, 0x7D, 0xFE, 0x08,  // vpaddd ymm1, ymm0, [r8]
-            0xC5, 0xFE, 0x7F, 0x09  // vmovdqu [rcx], ymm1
+            0xC5, 0xFE, 0x7F, 0x09,  // vmovdqu [rcx], ymm1
+            0xC5, 0xFE, 0x6F, 0x42, 0x20,  // vmovdqu ymm0, [rdx+32]
+            0xC4, 0xC1, 0x7D, 0xFE, 0x48, 0x20,  // vpaddd ymm1, ymm0, [r8+32]
+            0xC5, 0xFE, 0x7F, 0x49, 0x20  // vmovdqu [rcx+32], ymm1
         };
         return generate_builtin_simd_ternary_ptr(call, kBytes, "simd_i32x16_add_avx2");
     }
 
     [[nodiscard]] bool generate_builtin_simd_i64x8_add_avx2(const ast::CallExpr& call) {
-        // vmovdqu ymm0, [rdx] + vpaddq ymm0, ymm0, ymm1 + vmovdqu [rcx], ymm0
-        static constexpr std::array<std::uint8_t, 13> kBytes = {
+        // two 256-bit halves: 8 lanes = 64 bytes, one ymm only covers half
+        static constexpr std::array<std::uint8_t, 29> kBytes = {
             0xC5, 0xFE, 0x6F, 0x02,  // vmovdqu ymm0, [rdx]
             0xC4, 0xC1, 0x7D, 0xD4, 0x08,  // vpaddq ymm1, ymm0, [r8]
-            0xC5, 0xFE, 0x7F, 0x09  // vmovdqu [rcx], ymm1
+            0xC5, 0xFE, 0x7F, 0x09,  // vmovdqu [rcx], ymm1
+            0xC5, 0xFE, 0x6F, 0x42, 0x20,  // vmovdqu ymm0, [rdx+32]
+            0xC4, 0xC1, 0x7D, 0xD4, 0x48, 0x20,  // vpaddq ymm1, ymm0, [r8+32]
+            0xC5, 0xFE, 0x7F, 0x49, 0x20  // vmovdqu [rcx+32], ymm1
         };
         return generate_builtin_simd_ternary_ptr(call, kBytes, "simd_i64x8_add_avx2");
     }
 
     [[nodiscard]] bool generate_builtin_simd_i64x8_mul_avx2(const ast::CallExpr& call) {
-        // EVEX.256 VPMADD52LUQ (no VEX encoding exists; 3-operand form needs acc zeroed)
-        static constexpr std::array<std::uint8_t, 24> kBytes = {
+        // EVEX.256 VPMADD52LUQ (no VEX encoding exists; 3-operand form needs acc zeroed),
+        // two halves for 8 lanes = 64 bytes; EVEX disp8 is scaled by 32, so +32 encodes as 1
+        static constexpr std::array<std::uint8_t, 51> kBytes = {
             0x62, 0xF1, 0x75, 0x28, 0xEF, 0xC9,  // vpxord ymm1, ymm1, ymm1 (acc = 0)
             0x62, 0xF1, 0x7E, 0x28, 0x6F, 0x02,  // vmovdqu32 ymm0, [rdx]
             0x62, 0xD2, 0xFD, 0x28, 0xB4, 0x08,  // vpmadd52luq ymm1, ymm0, [r8]
-            0x62, 0xF1, 0x7E, 0x28, 0x7F, 0x09  // vmovdqu32 [rcx], ymm1
+            0x62, 0xF1, 0x7E, 0x28, 0x7F, 0x09,  // vmovdqu32 [rcx], ymm1
+            0x62, 0xF1, 0x75, 0x28, 0xEF, 0xC9,  // vpxord ymm1, ymm1, ymm1 (acc = 0)
+            0x62, 0xF1, 0x7E, 0x28, 0x6F, 0x42, 0x01,  // vmovdqu32 ymm0, [rdx+32]
+            0x62, 0xD2, 0xFD, 0x28, 0xB4, 0x48, 0x01,  // vpmadd52luq ymm1, ymm0, [r8+32]
+            0x62, 0xF1, 0x7E, 0x28, 0x7F, 0x49, 0x01  // vmovdqu32 [rcx+32], ymm1
         };
         return generate_builtin_simd_ternary_ptr(call, kBytes, "simd_i64x8_mul_avx2");
     }
@@ -27767,11 +27778,12 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
     }
 
     [[nodiscard]] bool generate_builtin_simd_i64x4_add_avx512(const ast::CallExpr& call) {
-        // zmm1 = zmm0 + [r8], store to [rcx] (same shape as simd_i64x8_add)
+        // EVEX.256 (ymm): 4 lanes = 32 bytes. the previous zmm form loaded
+        // and stored 64 bytes, overwriting 32 bytes past the dst buffer.
         static constexpr std::array<std::uint8_t, 18> kBytes = {
-            0x62, 0xF1, 0x7E, 0x48, 0x6F, 0x02,
-            0x62, 0xD1, 0xFD, 0x48, 0xD4, 0x08,
-            0x62, 0xF1, 0x7E, 0x48, 0x7F, 0x09
+            0x62, 0xF1, 0x7E, 0x28, 0x6F, 0x02,
+            0x62, 0xD1, 0xFD, 0x28, 0xD4, 0x08,
+            0x62, 0xF1, 0x7E, 0x28, 0x7F, 0x09
         };
         return generate_builtin_simd_ternary_ptr(call, kBytes, "simd_i64x4_add_avx512");
     }

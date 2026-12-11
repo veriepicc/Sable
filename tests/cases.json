@@ -2124,6 +2124,12 @@
   },
   {
     "kind": "stress",
+    "Name": "test_simd_coverage",
+    "File": "tests/test_simd_coverage.sb",
+    "ExpectedExit": 0
+  },
+  {
+    "kind": "stress",
     "Name": "test_substring_cache",
     "File": "tests/test_substring_cache.sb",
     "ExpectedExit": 0
