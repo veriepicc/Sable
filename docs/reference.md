@@ -340,6 +340,11 @@ Common primitive and friendly names:
 | `char` | character |
 | `ptr` / `address` / `pointer` | raw pointer |
 | `i8`..`i64`, `u8`..`u64`, `f32`, `f64` | exact-width / legacy numeric aliases |
+
+Float notes:
+
+- `float`/`f32` values are stored rounded to f32 precision (literals, variables, casts, `*float` element stores all round); internally they are carried widened to f64.
+- Mixed f32/f64 arithmetic does not follow C's usual arithmetic conversions uniformly across all codegen paths; last-ulp results in mixed expressions are implementation-defined. Keep float math in a single width for bit-exact results.
 | `i128`, `u128` | reserved, currently rejected (no 128-bit arithmetic in codegen) |
 
 Function types:

@@ -2453,5 +2453,19 @@
     "Name": "invalid_i128_type",
     "File": "tests/invalid_i128_type.sb",
     "ExpectedErrorContains": "not supported yet"
+  },
+  {
+    "kind": "run",
+    "Name": "run_f32_rounding",
+    "File": "tests/run_f32_rounding.sb",
+    "ExpectedExit": 0,
+    "ExpectedOutput": "4591870180174331904\n4690076757565374464\n-4533295279289401344\nProgram returned: 0"
+  },
+  {
+    "kind": "run",
+    "Name": "run_relet_shadow",
+    "File": "tests/run_relet_shadow.sb",
+    "ExpectedExit": 0,
+    "ExpectedOutput": "4609434218613702656\n1075838976\nProgram returned: 0"
   }
 ]

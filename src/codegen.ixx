@@ -144,6 +144,14 @@ struct Scope {
         return nullptr;
     }
 
+    // this scope only (no parent walk): used to spot same-scope redefinition
+    Symbol* lookup_current(const std::string& name) {
+        if (auto it = symbols.find(name); it != symbols.end()) {
+            return &it->second;
+        }
+        return nullptr;
+    }
+
     const ast::Expr* lookup_inline(const std::string& name) const {
         if (auto it = inline_bindings.find(name); it != inline_bindings.end() && !it->second.empty()) {
             return it->second.back().expr;
@@ -177,8 +185,16 @@ struct Scope {
             .is_mut = is_mut
         };
         next_offset -= 8;
-        auto [it, _] = symbols.emplace(name, std::move(sym));
-        return it->second;
+        // same-scope redefinition (let x = ...; let x = ...) must shadow:
+        // assign over the existing entry so type/mutability/offset all come
+        // from the newest declaration. emplace() here silently kept the
+        // first symbol, so a re-let with a different type reused the old
+        // type (and slot) while evaluating the new initializer against it
+        if (auto it = symbols.find(name); it != symbols.end()) {
+            it->second = std::move(sym);
+            return it->second;
+        }
+        return symbols.emplace(name, std::move(sym)).first->second;
     }
 };
 
@@ -7996,6 +8012,13 @@ private:
         if (!is_elf_output() || call_free_loop_depth_ <= 0 || !sym || !sym->type.is_float()) {
             return std::nullopt;
         }
+        // f32 locals must round on store; XMM-bound f64 fast paths skip the
+        // cvtsd2ss rounding, so never bind xmm registers to f32 symbols
+        if (auto canon = canonicalize_type(sym->type);
+            canon && std::get_if<PrimitiveType>(&canon->kind) &&
+            *std::get_if<PrimitiveType>(&canon->kind) == PrimitiveType::F32) {
+            return std::nullopt;
+        }
         if (lookup_bound_reg(sym) || stack_struct_locals_.contains(sym)) {
             return std::nullopt;
         }
@@ -8127,6 +8150,11 @@ private:
     void emit_f64_into_xmm_unchecked(const ast::Expr& expr, std::uint8_t dst, std::uint8_t scratch_base) {
         if (expr.is<ast::LiteralExpr>()) {
             double val = std::get<double>(expr.as<ast::LiteralExpr>().value);
+            const auto& lit = expr.as<ast::LiteralExpr>();
+            if (auto* p = std::get_if<PrimitiveType>(&lit.type.kind);
+                p && *p == PrimitiveType::F32) {
+                val = static_cast<double>(static_cast<float>(val));
+            }
             std::uint64_t bits = std::bit_cast<std::uint64_t>(val);
             if (bits == 0) {
                 emit_xorpd_rr(dst, dst);
@@ -8696,6 +8724,21 @@ private:
         if (!infer_let_type(let, type)) {
             return nullptr;
         }
+        // same-scope redefinition shadows the previous binding: drop its
+        // side-table state (keyed by Symbol*) so nothing from the old
+        // declaration (register binding, struct-local, owned state, ...)
+        // leaks into the new one. define() overwrites the symbol itself;
+        // pending named bindings are reinstalled below.
+        if (Symbol* old = current_scope_->lookup_current(let.name)) {
+            register_bindings_.erase(old);
+            xmm_bindings_.erase(old);
+            loop_reg_elided_syms_.erase(old);
+            stack_struct_locals_.erase(old);
+            owned_locals_.erase(old);
+            accumulator_inductions_.erase(old);
+            counter_inductions_.erase(old);
+            non_null_locals_.erase(old);
+        }
         Symbol& sym = current_scope_->define(let.name, std::move(type), let.is_mut);
         if (!reserve_symbol_stack_storage(sym)) {
             return nullptr;
@@ -8982,7 +9025,17 @@ private:
             }
             return true;
         }
-        if (sym.type.is_float()) {
+        // SSE fast paths below generate the initializer straight into an xmm
+        // register / movsd store with no f32 rounding; they are f64-only.
+        // f32 targets fall through to the generic coerce+store path, which
+        // rounds via emit_coerce_rax_to_type
+        bool sym_is_f32 = false;
+        if (auto canon = canonicalize_type(sym.type);
+            canon && std::get_if<PrimitiveType>(&canon->kind) &&
+            *std::get_if<PrimitiveType>(&canon->kind) == PrimitiveType::F32) {
+            sym_is_f32 = true;
+        }
+        if (sym.type.is_float() && !sym_is_f32) {
             if (auto xmm = alloc_xmm_for_f64_local(&sym)) {
                 if (try_generate_f64_into_xmm(*let.init, *xmm, 0)) {
                     return true;
@@ -19828,7 +19881,15 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
             return true;
         }
         if (auto* d = std::get_if<double>(&lit.value)) {
-            std::uint64_t bits = std::bit_cast<std::uint64_t>(*d);
+            // f32-suffixed literals carry F32 type but f64 payload bits;
+            // round to f32 precision (widened back) so inline f32 literals
+            // evaluate as their declared type, like f32 vars/casts do
+            double val = *d;
+            if (auto* p = std::get_if<PrimitiveType>(&lit.type.kind);
+                p && *p == PrimitiveType::F32) {
+                val = static_cast<double>(static_cast<float>(val));
+            }
+            std::uint64_t bits = std::bit_cast<std::uint64_t>(val);
             if (bits == 0) {
                 emit_.xor_(x64::Reg::RAX, x64::Reg::RAX);
             } else {
@@ -20684,10 +20745,17 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         }
 
         // Fast path: direct XMM assignment to an XMM-bound f64 local
+        // (f64 only: this path skips f32 rounding, see emit_let_init)
         if (bin.lhs->is<ast::IdentExpr>() && current_scope_) {
             const auto& ident = bin.lhs->as<ast::IdentExpr>();
             if (Symbol* sym = current_scope_->lookup(ident.name)) {
-                if (auto bx = lookup_bound_xmm(sym)) {
+                bool sym_is_f32 = false;
+                if (auto canon = canonicalize_type(sym->type);
+                    canon && std::get_if<PrimitiveType>(&canon->kind) &&
+                    *std::get_if<PrimitiveType>(&canon->kind) == PrimitiveType::F32) {
+                    sym_is_f32 = true;
+                }
+                if (auto bx = lookup_bound_xmm(sym); bx && !sym_is_f32) {
                     if (!sym->is_mut) {
                         error(describe_rebinding_target("variable", ident.name));
                         return false;

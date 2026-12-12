@@ -1,0 +1,14 @@
+import mem
+
+fn main() -> int {
+    let buf = malloc(16)
+    let pf = buf as *double
+    pf[0] = 1.5
+    print_int(mem.read(buf))
+    let pf = buf as *float
+    var w: float = 2.5f
+    pf[0] = w
+    print_int(mem.read32(buf))
+    free(buf)
+    return 0
+}

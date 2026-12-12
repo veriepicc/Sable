@@ -1,0 +1,19 @@
+import mem
+
+fn bits64(v: double) -> int {
+    let buf = malloc(8)
+    let pf = buf as *double
+    pf[0] = v
+    let r = mem.read(buf)
+    free(buf)
+    return r
+}
+
+fn main() -> int {
+    var a: float = 0.1f
+    print_int(bits64(a as double))
+    var g: float = 368637.5718319736f
+    print_int(bits64(g as double))
+    print_int(bits64(-368637.5718319736f))
+    return 0
+}
