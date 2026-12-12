@@ -2495,5 +2495,12 @@
     "File": "tests/run_utf8_literal.sb",
     "ExpectedExit": 0,
     "ExpectedOutput": "11\n195\n98\n2\n195\n169\nProgram returned: 0"
+  },
+  {
+    "kind": "run",
+    "Name": "run_struct_param_copy",
+    "File": "tests/run_struct_param_copy.sb",
+    "ExpectedExit": 0,
+    "ExpectedOutput": "999\n1\n1\n555\n1\n338\nProgram returned: 0"
   }
 ]

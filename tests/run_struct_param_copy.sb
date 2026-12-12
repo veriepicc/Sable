@@ -1,0 +1,32 @@
+struct Pt { x: int, y: int }
+
+fn mut(s: Pt) -> int {
+    s.x = 999
+    return s.x
+}
+
+fn ident(s: Pt) -> Pt { return s }
+
+fn mk() -> Pt {
+    var t = Pt { x: 5, y: 6 }
+    return t
+}
+
+fn eat(p: Pt) -> int {
+    var a = 111
+    var b = 222
+    return p.x + a + b
+}
+
+fn main() -> int {
+    var p = Pt { x: 1, y: 2 }
+    print_int(mut(p))
+    print_int(p.x)
+    var q = ident(p)
+    q.x = 555
+    print_int(p.x)
+    print_int(q.x)
+    print_int(ident(p).x)
+    print_int(eat(mk()))
+    return 0
+}

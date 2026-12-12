@@ -4518,6 +4518,9 @@ private:
                 if (!resolved) return false;
                 Symbol& sym = current_scope_->define(param.name, std::move(*resolved), param.is_mut);
                 sym.is_param = true;
+                // by-value struct/class params get their own box copy (self
+                // is defined separately above and stays a reference)
+                auto copy_struct = struct_value_copy_name(sym.type);
                 const std::size_t arg_index = i + arg_index_base;
                 if (arg_index < std::size(param_regs)) {
                     if (sym.type.is_float()) {
@@ -4552,9 +4555,17 @@ private:
                         }
                     }
                 }
-                emit_.mov_store(x64::Reg::RBP, sym.stack_offset, x64::Reg::RAX);
+                if (copy_struct) {
+                    if (!emit_copy_incoming_struct_param(sym, *copy_struct)) {
+                        has_current_function_return_type_ = false;
+                        pop_scope();
+                        return false;
+                    }
+                } else {
+                    emit_.mov_store(x64::Reg::RBP, sym.stack_offset, x64::Reg::RAX);
+                }
             }
-            
+
             Scope* prev_method_root = function_root_scope_;
             function_root_scope_ = current_scope_;
             // Generate body
@@ -6109,8 +6120,12 @@ private:
             if (!resolved) return false;
             auto& sym = current_scope_->define(param.name, std::move(*resolved), param.is_mut);
             sym.is_param = true;
+            // by-value struct/class params get their own box copy below
+            // (see emit_copy_incoming_struct_param); they must not take the
+            // register-binding plans, which would alias the caller's box
+            auto copy_struct = struct_value_copy_name(sym.type);
 
-            if (use_leaf_plan) {
+            if (!copy_struct && use_leaf_plan) {
                 if (auto reg_it = leaf_plan.param_regs.find(param.name); reg_it != leaf_plan.param_regs.end()) {
                     register_bindings_[&sym] = reg_it->second;
                     if (!emit_coerce_reg_to_type(reg_it->second, sym.type)) {
@@ -6118,7 +6133,7 @@ private:
                     }
                     continue;
                 }
-            } else if (use_saved_local_plan) {
+            } else if (!copy_struct && use_saved_local_plan) {
                 if (auto reg_it = saved_local_plan.param_regs.find(param.name); reg_it != saved_local_plan.param_regs.end()) {
                     register_bindings_[&sym] = reg_it->second;
                     if (i < 4) {
@@ -6136,7 +6151,7 @@ private:
             
             // spill param register to stack slot
             if (i < 4) {
-                if (use_saved_local_plan && !sym.type.is_float()) {
+                if (!copy_struct && use_saved_local_plan && !sym.type.is_float()) {
                     if (auto reg_it = saved_local_plan.param_regs.find(param.name);
                         reg_it != saved_local_plan.param_regs.end() && reg_it->second == x64::ARG_REGS[i]) {
                         register_bindings_[&sym] = reg_it->second;
@@ -6157,14 +6172,20 @@ private:
                         return false;
                     }
                 }
-                if (use_saved_local_plan) {
+                if (!copy_struct && use_saved_local_plan) {
                     if (auto reg_it = saved_local_plan.param_regs.find(param.name); reg_it != saved_local_plan.param_regs.end()) {
                         register_bindings_[&sym] = reg_it->second;
                         emit_.mov(reg_it->second, x64::Reg::RAX);
                         continue;
                     }
                 }
-                emit_.mov_store(x64::Reg::RBP, sym.stack_offset, x64::Reg::RAX);
+                if (copy_struct) {
+                    if (!emit_copy_incoming_struct_param(sym, *copy_struct)) {
+                        return false;
+                    }
+                } else {
+                    emit_.mov_store(x64::Reg::RBP, sym.stack_offset, x64::Reg::RAX);
+                }
             } else {
                 // stack params: caller puts them at [RSP+32+(i-4)*8] before call
                 // after push rbp + mov rbp,rsp thats [RBP+16+i*8]
@@ -6179,14 +6200,20 @@ private:
                         return false;
                     }
                 }
-                if (use_saved_local_plan) {
+                if (!copy_struct && use_saved_local_plan) {
                     if (auto reg_it = saved_local_plan.param_regs.find(param.name); reg_it != saved_local_plan.param_regs.end()) {
                         register_bindings_[&sym] = reg_it->second;
                         emit_.mov(reg_it->second, x64::Reg::RAX);
                         continue;
                     }
                 }
-                emit_.mov_store(x64::Reg::RBP, sym.stack_offset, x64::Reg::RAX);
+                if (copy_struct) {
+                    if (!emit_copy_incoming_struct_param(sym, *copy_struct)) {
+                        return false;
+                    }
+                } else {
+                    emit_.mov_store(x64::Reg::RBP, sym.stack_offset, x64::Reg::RAX);
+                }
             }
         }
 
@@ -8716,6 +8743,131 @@ private:
         if (!it->second.is_view) {
             stack_struct_locals_[&sym] = *struct_name;
         }
+        return true;
+    }
+
+    // non-view struct/class type name for by-value param copying, if this
+    // type is one. views are raw-memory aliases and are never copied.
+    [[nodiscard]] std::optional<std::string> struct_value_copy_name(const Type& type) const {
+        // NOTE: no pointer unwrapping (unlike get_struct_name): *Pt params
+        // are references and must alias; only the struct value itself copies
+        std::optional<std::string> sn;
+        if (std::holds_alternative<StructType>(type.kind)) {
+            sn = resolve_type_name(std::get<StructType>(type.kind).name);
+        } else if (std::holds_alternative<std::string>(type.kind)) {
+            sn = resolve_type_name(std::get<std::string>(type.kind));
+        } else {
+            return std::nullopt;
+        }
+        auto it = structs_.find(*sn);
+        if (it == structs_.end() || it->second.is_view) {
+            return std::nullopt;
+        }
+        return sn;
+    }
+
+    // struct params arrive as a box pointer in RAX (caller's box). local
+    // copies (`var c = p`) memcpy the box, but params used to alias the
+    // caller's box, so field writes leaked into the caller. give the param
+    // its own stack box (same shallow copy as let-init: nested boxed
+    // pointers still share) and register it as a stack struct local.
+    // the incoming slot was already defined by Scope::define; this expands
+    // it downward like define_let_symbol does for locals.
+    [[nodiscard]] bool emit_copy_incoming_struct_param(Symbol& sym, const std::string& struct_name) {
+        auto it = structs_.find(struct_name);
+        if (it == structs_.end()) {
+            return false;
+        }
+        std::size_t size = it->second.total_size > 0 ? it->second.total_size : 8;
+        if (size > 8) {
+            if (size - 8 > static_cast<std::size_t>((std::numeric_limits<std::int32_t>::max)())) {
+                error(std::format("struct '{}' is too large for stack storage", struct_name));
+                return false;
+            }
+            auto extra = static_cast<std::int32_t>(size - 8);
+            sym.stack_offset -= extra;
+            current_scope_->next_offset -= extra;
+        }
+        stack_struct_locals_[&sym] = struct_name;
+        // RAX = incoming box pointer (or null). null source zeroes the box,
+        // matching the let-init struct copy; chunks go through R11.
+        bool save_r11 = reg_is_bound(x64::Reg::R11);
+        if (save_r11) {
+            emit_.push(x64::Reg::R11);
+        }
+        emit_.test(x64::Reg::RAX, x64::Reg::RAX);
+        std::size_t non_null = emit_.jcc_rel32(x64::Emitter::CC_NE);
+        for (std::size_t offset = 0; offset < size; offset += 8) {
+            auto chunk = static_cast<std::int32_t>(offset);
+            emit_.xor_(x64::Reg::R11, x64::Reg::R11);
+            emit_.mov_store(x64::Reg::RBP, sym.stack_offset + chunk, x64::Reg::R11);
+        }
+        std::size_t done = emit_.jmp_rel32_placeholder();
+        emit_.patch_jump(non_null);
+        for (std::size_t offset = 0; offset < size; offset += 8) {
+            auto chunk = static_cast<std::int32_t>(offset);
+            emit_.mov_load(x64::Reg::R11, x64::Reg::RAX, chunk);
+            emit_.mov_store(x64::Reg::RBP, sym.stack_offset + chunk, x64::Reg::R11);
+        }
+        emit_.patch_jump(done);
+        if (save_r11) {
+            emit_.pop(x64::Reg::R11);
+        }
+        return true;
+    }
+
+    // RAX holds a pointer to a stack-resident struct box (local or param
+    // copy). returning it as-is dangles: the next call's frame reuses the
+    // memory (a method call on the returned temp read its own delta arg
+    // back as the field value). heap-copy so the pointer outlives the frame.
+    [[nodiscard]] bool emit_heap_copy_stack_struct_in_rax(const Symbol& sym) {
+        auto it = stack_struct_locals_.find(&sym);
+        if (it == stack_struct_locals_.end()) {
+            return true;
+        }
+        auto struct_it = structs_.find(it->second);
+        if (struct_it == structs_.end()) {
+            return true;
+        }
+        std::size_t size = struct_it->second.total_size > 0 ? struct_it->second.total_size : 8;
+        if (!fits_i32_displacement(size)) {
+            error(std::format("struct '{}' is too large to allocate safely", it->second));
+            return false;
+        }
+        emit_.push(x64::Reg::RAX); // save source box pointer
+        if (is_native_image_output()) {
+            emit_.sub_imm(x64::Reg::RSP, 32);
+            emit_iat_call_raw(iat::GetProcessHeap);
+            emit_.mov(x64::Reg::RCX, x64::Reg::RAX);
+            emit_.xor_32(x64::Reg::EDX, x64::Reg::EDX);
+            emit_.mov_imm32(x64::Reg::R8, static_cast<std::int32_t>(size));
+            emit_iat_call_raw(iat::HeapAlloc);
+            emit_.add_smart(x64::Reg::RSP, 32);
+        } else if (rt_.malloc_fn) {
+            emit_.mov_imm32(x64::Reg::RCX, static_cast<std::int32_t>(size));
+            emit_.sub_imm(x64::Reg::RSP, 32);
+            emit_.mov_imm64(x64::Reg::RAX, reinterpret_cast<std::uint64_t>(rt_.malloc_fn));
+            emit_.call(x64::Reg::RAX);
+            emit_.add_smart(x64::Reg::RSP, 32);
+        } else {
+            emit_.pop(x64::Reg::RAX);
+            return true;
+        }
+        emit_.test(x64::Reg::RAX, x64::Reg::RAX);
+        std::size_t alloc_ok = emit_.jcc_rel32(x64::Emitter::CC_NE);
+        emit_.pop(x64::Reg::RAX); // discard source
+        emit_.xor_(x64::Reg::RAX, x64::Reg::RAX);
+        std::size_t alloc_fail = emit_.jmp_rel32_placeholder();
+        emit_.patch_jump(alloc_ok);
+        emit_.mov(x64::Reg::RCX, x64::Reg::RAX); // dst = new box
+        emit_.pop(x64::Reg::RAX);                // src = stack box
+        for (std::size_t offset = 0; offset < size; offset += 8) {
+            auto chunk = static_cast<std::int32_t>(offset);
+            emit_.mov_load(x64::Reg::R11, x64::Reg::RAX, chunk);
+            emit_.mov_store(x64::Reg::RCX, chunk, x64::Reg::R11);
+        }
+        emit_.mov(x64::Reg::RAX, x64::Reg::RCX);
+        emit_.patch_jump(alloc_fail);
         return true;
     }
 
@@ -11416,6 +11568,16 @@ private:
             if (has_current_function_return_type_ && !current_function_return_type_.is_void()) {
                 if (!emit_coerce_rax_to_type(current_function_return_type_, ret.value.get())) {
                     return false;
+                }
+            }
+            // returning a stack-resident struct box by ident would dangle
+            // into the next call's frame; heap-copy it first
+            if (ret.value->is<ast::IdentExpr>() && current_scope_ &&
+                !current_scope_->lookup_inline(ret.value->as<ast::IdentExpr>().name)) {
+                if (Symbol* sym = current_scope_->lookup(ret.value->as<ast::IdentExpr>().name)) {
+                    if (!emit_heap_copy_stack_struct_in_rax(*sym)) {
+                        return false;
+                    }
                 }
             }
         } else {
@@ -22857,6 +23019,7 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         // Inline tiny call-free void leaf helpers (<= 2 stmts, no returns/lets/defers,
         // IdentExpr args matching caller symbols) directly with aliased param bindings.
         if (!it->second.is_extern && it->second.decl && it->second.decl->has_body() &&
+            !fn_mutates_struct_value_param(it->second) &&
             it->second.return_type.is_void() &&
             call.args.size() == it->second.decl->params.size() &&
             it->second.decl->body_ref().size() <= 2 &&
@@ -23151,8 +23314,95 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         return true;
     }
 
+    // true when the fn body writes through a by-value struct/class param's
+    // own box (field assign / inc-dec rooted at the param). such fns must
+    // not be inlined with aliased bindings: the callee-entry box copy is
+    // what isolates the caller, and inlining skips the prologue.
+    [[nodiscard]] bool fn_mutates_struct_value_param(const FunctionInfo& info) const {
+        if (!info.decl || !info.decl->has_body()) {
+            return false;
+        }
+        std::unordered_set<std::string> pnames;
+        const std::size_t offset = info.param_types.size() > info.decl->params.size()
+            ? info.param_types.size() - info.decl->params.size()
+            : 0;
+        for (std::size_t i = 0; i < info.decl->params.size(); ++i) {
+            if (i + offset < info.param_types.size() &&
+                struct_value_copy_name(info.param_types[i + offset])) {
+                pnames.insert(info.decl->params[i].name);
+            }
+        }
+        if (pnames.empty()) {
+            return false;
+        }
+        auto root_is_param = [&](const ast::Expr& e) -> bool {
+            const ast::Expr* cur = &e;
+            while (cur->is<ast::FieldExpr>()) {
+                cur = cur->as<ast::FieldExpr>().base.get();
+            }
+            return cur->is<ast::IdentExpr>() && pnames.contains(cur->as<ast::IdentExpr>().name);
+        };
+        bool mutates = false;
+        std::function<void(const ast::Expr&)> scan_e = [&](const ast::Expr& e) {
+            if (mutates) return;
+            std::visit(overloaded{
+                [&](const ast::BinaryExpr& b) {
+                    using Op = ast::BinaryExpr::Op;
+                    bool is_assign = (b.op == Op::Assign || b.op == Op::AddAssign || b.op == Op::SubAssign ||
+                                      b.op == Op::MulAssign || b.op == Op::DivAssign || b.op == Op::ModAssign ||
+                                      b.op == Op::BitAndAssign || b.op == Op::BitOrAssign || b.op == Op::BitXorAssign ||
+                                      b.op == Op::ShlAssign || b.op == Op::ShrAssign);
+                    if (is_assign && root_is_param(*b.lhs)) {
+                        mutates = true;
+                        return;
+                    }
+                    scan_e(*b.lhs);
+                    scan_e(*b.rhs);
+                },
+                [&](const ast::UnaryExpr& u) {
+                    using Op = ast::UnaryExpr::Op;
+                    if ((u.op == Op::PreInc || u.op == Op::PreDec || u.op == Op::PostInc || u.op == Op::PostDec) &&
+                        root_is_param(*u.operand)) {
+                        mutates = true;
+                        return;
+                    }
+                    scan_e(*u.operand);
+                },
+                [&](const ast::CallExpr& c) { scan_e(*c.callee); for (const auto& a : c.args) scan_e(*a); },
+                [&](const ast::IndexExpr& ix) { scan_e(*ix.base); scan_e(*ix.index); },
+                [&](const ast::FieldExpr& f) { scan_e(*f.base); },
+                [&](const ast::CastExpr& c) { scan_e(*c.expr); },
+                [&](const auto&) {}
+            }, e.kind);
+        };
+        std::function<void(const ast::Stmt&)> scan_s = [&](const ast::Stmt& st) {
+            if (mutates) return;
+            std::visit(overloaded{
+                [&](const ast::LetStmt& l) { if (l.init) scan_e(*l.init); },
+                [&](const ast::ExprStmt& es) { scan_e(*es.expr); },
+                [&](const ast::ReturnStmt& r) { if (r.value) scan_e(*r.value); },
+                [&](const ast::IfStmt& ifs) {
+                    scan_e(*ifs.condition);
+                    for (const auto& s2 : ifs.then_block) scan_s(*s2);
+                    if (ifs.else_block) for (const auto& s2 : *ifs.else_block) scan_s(*s2);
+                },
+                [&](const ast::WhileStmt& ws) { scan_e(*ws.condition); for (const auto& s2 : ws.body) scan_s(*s2); },
+                [&](const ast::ForStmt& fs) { scan_e(*fs.iterable); for (const auto& s2 : fs.body) scan_s(*s2); },
+                [&](const ast::BlockStmt& bs) { for (const auto& s2 : bs.block.stmts) scan_s(*s2); },
+                [&](const auto&) {}
+            }, st.kind);
+        };
+        for (const auto& st : info.decl->body_ref()) {
+            scan_s(*st);
+        }
+        return mutates;
+    }
+
     [[nodiscard]] bool should_inline_direct_call(const ast::CallExpr& call, const FunctionInfo& info) const {
         if (info.is_extern || !info.decl || !info.single_use_inline_safe) {
+            return false;
+        }
+        if (fn_mutates_struct_value_param(info)) {
             return false;
         }
         if (call.args.size() != info.param_types.size()) {
