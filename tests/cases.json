@@ -2488,5 +2488,12 @@
     "File": "tests/run_global_assign_balance.sb",
     "ExpectedExit": 0,
     "ExpectedOutput": "6\n4\n100000\n100004\nProgram returned: 0"
+  },
+  {
+    "kind": "run",
+    "Name": "run_utf8_literal",
+    "File": "tests/run_utf8_literal.sb",
+    "ExpectedExit": 0,
+    "ExpectedOutput": "11\n195\n98\n2\n195\n169\nProgram returned: 0"
   }
 ]

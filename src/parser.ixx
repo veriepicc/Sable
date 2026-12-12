@@ -3724,7 +3724,8 @@ private:
             std::string val = std::get<std::string>(previous().value);
             expr->kind = ast::LiteralExpr{
                 .value = std::move(val),
-                .type = Type::make_primitive(PrimitiveType::Str)
+                .type = Type::make_primitive(PrimitiveType::Str),
+                .from_hex = true
             };
             return expr;
         }

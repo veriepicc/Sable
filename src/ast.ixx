@@ -134,6 +134,10 @@ struct LiteralExpr {
         char32_t        // Char literal
     > value;
     Type type;
+    // true only for hex"..." literals: raw binary data, emitted without a
+    // NUL terminator in native-image output. must come from the parser,
+    // never inferred from string contents (UTF-8 text has bytes > 127 too)
+    bool from_hex = false;
 };
 
 struct IdentExpr {

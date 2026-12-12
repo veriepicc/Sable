@@ -19916,15 +19916,12 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
                 
                 const std::string& str = *s;
                 
-                // Detect if this is a hex string (binary data) or regular string
-                // Hex strings don't need null terminator
-                bool is_hex = false;
-                for (char c : str) {
-                    if (static_cast<unsigned char>(c) > 127 || (c < 32 && c != '\n' && c != '\r' && c != '\t')) {
-                        is_hex = true;
-                        break;
-                    }
-                }
+                // Hex strings (raw binary data from hex"..." literals) don't
+                // get a null terminator. origin is tracked on the literal:
+                // sniffing contents here misclassified ordinary UTF-8 text
+                // (bytes > 127) and control-char strings as hex, leaving
+                // them unterminated so string_length scanned into code
+                bool is_hex = lit.from_hex;
                 
                 std::size_t str_len = is_hex ? str.length() : (str.length() + 1);
                 

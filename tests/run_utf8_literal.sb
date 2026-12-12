@@ -1,0 +1,13 @@
+import text
+
+fn main() -> int {
+    let s = "aé€😀b"
+    print_int(string_length(s))
+    print_int(s[1])
+    print_int(s[10])
+    let t = text_slice(s, 1, 2)
+    print_int(string_length(t))
+    print_int(t[0])
+    print_int(t[1])
+    return 0
+}
