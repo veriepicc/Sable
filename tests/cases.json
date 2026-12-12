@@ -2474,5 +2474,12 @@
     "File": "tests/run_field_assign_once.sb",
     "ExpectedExit": 0,
     "ExpectedOutput": "10\n1\n20\n2\nProgram returned: 0"
+  },
+  {
+    "kind": "run",
+    "Name": "run_field_base_once",
+    "File": "tests/run_field_base_once.sb",
+    "ExpectedExit": 0,
+    "ExpectedOutput": "2\n99\n1\n42\nProgram returned: 0"
   }
 ]

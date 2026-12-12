@@ -1,0 +1,28 @@
+struct Outer { w: int }
+
+fn bumpc(state: *int) -> int {
+    state[0] = state[0] + 1
+    return 99
+}
+
+fn getbox(state: *int, b: *Outer) -> *Outer {
+    state[0] = state[0] + 1
+    return b
+}
+
+fn main() -> int {
+    var s = malloc(8) as *int
+    let box = malloc(16) as *Outer
+    box.w = 6
+    s[0] = 0
+    getbox(s, box).w = bumpc(s)
+    print_int(s[0])
+    print_int(box.w)
+    s[0] = 0
+    getbox(s, box).w = 42
+    print_int(s[0])
+    print_int(box.w)
+    free(box)
+    free(s)
+    return 0
+}

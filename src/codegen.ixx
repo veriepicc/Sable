@@ -20908,7 +20908,10 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
                     return false;
                 }
                 struct_name = *base_type;
-                if (!generate_expr(*field.base)) return false;
+                // NOTE: no generate_expr(*field.base) here: this phase only
+                // resolves the struct type. the chained-assignment path below
+                // generates the base exactly once; generating it here too
+                // ran side effects (calls/index bumps) twice
             } else {
                 // computed base: pts[i].x = v, arr[0].key = v, get_box().w = v
                 auto base_type = infer_expr_type(*field.base);
@@ -20918,7 +20921,6 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
                     return false;
                 }
                 struct_name = *sn;
-                if (!generate_expr(*field.base)) return false;
             }
 
             auto struct_it = structs_.find(struct_name);
