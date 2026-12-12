@@ -2481,5 +2481,12 @@
     "File": "tests/run_field_base_once.sb",
     "ExpectedExit": 0,
     "ExpectedOutput": "2\n99\n1\n42\nProgram returned: 0"
+  },
+  {
+    "kind": "run",
+    "Name": "run_global_assign_balance",
+    "File": "tests/run_global_assign_balance.sb",
+    "ExpectedExit": 0,
+    "ExpectedOutput": "6\n4\n100000\n100004\nProgram returned: 0"
   }
 ]

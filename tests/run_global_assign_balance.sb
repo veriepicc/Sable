@@ -1,0 +1,26 @@
+var glog: int = 0
+
+fn calc() -> int {
+    var acc = 0
+    var i = 0
+    while i < 10 {
+        defer { glog = glog + 1 }
+        acc = acc + i
+        if i == 3 { return acc }
+        i += 1
+    }
+    return acc
+}
+
+fn main() -> int {
+    print_int(calc())
+    print_int(glog)
+    var total = 0
+    for k in range(0, 100000) {
+        glog = glog + 1
+        total = total + 1
+    }
+    print_int(total)
+    print_int(glog)
+    return 0
+}

@@ -20845,7 +20845,9 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
                             bool save_val = !val_scratch && reg_is_bound(val_reg);
                             if (save_val) emit_.push(val_reg);
                             emit_.mov_load(val_reg, x64::Reg::RSP, save_val ? 8 : 0);
-                            if (save_val) emit_.add_smart(x64::Reg::RSP, 8);
+                            // drop the saved-value slot on BOTH paths: leaving it
+                            // pushed unbalances rsp for the rest of the function
+                            emit_.add_smart(x64::Reg::RSP, 8);
                             std::int32_t global_offset = 0;
                             if (!checked_global_offset(*global_name, git->second.offset, global_offset)) return false;
                             emit_.mov_store(x64::Reg::RAX, global_offset, val_reg);
@@ -21566,7 +21568,8 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
                 bool save_val = !val_scratch && reg_is_bound(val_reg);
                 if (save_val) emit_.push(val_reg);
                 emit_.mov_load(val_reg, x64::Reg::RSP, save_val ? 8 : 0);
-                if (save_val) emit_.add_smart(x64::Reg::RSP, 8);
+                // drop the saved-value slot on BOTH paths (see field-assign twin)
+                emit_.add_smart(x64::Reg::RSP, 8);
                 std::int32_t global_offset = 0;
                 if (!checked_global_offset(ident.name, it->second.offset, global_offset)) return false;
                 emit_.mov_store(x64::Reg::RAX, global_offset, val_reg);
