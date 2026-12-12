@@ -1,0 +1,13 @@
+import mem
+
+fn main() -> int {
+    let p = mem.make_zero(16)
+    mem.write16(p, -1)
+    print_int(mem.read16(p))
+    mem.write32(p, -1)
+    print_int(mem.read32(p))
+    mem.write8(p, -5)
+    print_int(mem.read8(p))
+    free(p)
+    return 0
+}

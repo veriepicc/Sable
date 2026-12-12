@@ -42,7 +42,7 @@ fn main() -> int {
         simd_i32x8_add(o, a, b)
         for i in range(0, 8) { if mem.read32(o + i * 4) != (10 + i * 3 + 1) + (100 + i * 3 + 1) { return 1 } }
         print_int(801) println("") simd_i32x8_sub(o, a, b)
-        for i in range(0, 8) { if mem.read32(o + i * 4) != (((10 + i * 3 + 1) - (100 + i * 3 + 1)) & 4294967295) { return 2 } }
+        for i in range(0, 8) { if (mem.read32(o + i * 4) & 4294967295) != (((10 + i * 3 + 1) - (100 + i * 3 + 1)) & 4294967295) { return 2 } }
         simd_i32x8_mul(o, a, b)
         for i in range(0, 8) { if mem.read32(o + i * 4) != (10 + i * 3 + 1) * (100 + i * 3 + 1) { return 3 } }
         print_int(802) println("") simd_i32x8_splat(o, 77)
@@ -84,7 +84,7 @@ fn main() -> int {
         simd_i32x16_add(o, a, b)
         for i in range(0, 16) { if mem.read32(o + i * 4) != (20 + i * 3 + 1) + (200 + i * 3 + 1) { return 5 } }
         print_int(803) println("") simd_i32x16_sub(o, a, b)
-        for i in range(0, 16) { if mem.read32(o + i * 4) != (((20 + i * 3 + 1) - (200 + i * 3 + 1)) & 4294967295) { return 6 } }
+        for i in range(0, 16) { if (mem.read32(o + i * 4) & 4294967295) != (((20 + i * 3 + 1) - (200 + i * 3 + 1)) & 4294967295) { return 6 } }
         simd_i32x16_mul(o, a, b)
         for i in range(0, 16) { if mem.read32(o + i * 4) != (20 + i * 3 + 1) * (200 + i * 3 + 1) { return 7 } }
         simd_i32x16_splat(o, 55)

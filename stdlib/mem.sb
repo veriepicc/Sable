@@ -45,6 +45,9 @@ function i64 read(ptr location) {
     return mem_read(location)
 }
 
+// narrow reads (read8/read16/read32) are UNSIGNED: read8 returns a byte
+// value 0..255 (zero-extended), like C unsigned char. use typed pointers
+// (*byte, *short, *i32) when signed narrow access is needed
 function i64 read8(ptr location) {
     return mem_read_i8(location)
 }

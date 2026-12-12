@@ -514,7 +514,11 @@ public:
         opt.SizeOfHeaders = static_cast<DWORD>(kHeaderSize);
         opt.Subsystem = output_is_exe(cfg.output_kind) ? IMAGE_SUBSYSTEM_WINDOWS_CUI : IMAGE_SUBSYSTEM_WINDOWS_GUI;
         opt.DllCharacteristics = IMAGE_DLLCHARACTERISTICS_NX_COMPAT;  // removed DYNAMIC_BASE since .reloc is empty stub
-        opt.SizeOfStackReserve = 0x100000;
+        // 64 MiB reserve (commit stays one page; the OS commits on demand).
+        // the MSVC default 1 MiB overflows at ~12k frames of typical sable
+        // recursion while the same program runs fine on ELF (8 MiB default
+        // stack); reserving virtual address space is effectively free
+        opt.SizeOfStackReserve = 0x4000000;
         opt.SizeOfStackCommit = 0x1000;
         opt.SizeOfHeapReserve = 0x100000;
         opt.SizeOfHeapCommit = 0x1000;

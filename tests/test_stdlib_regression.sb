@@ -190,7 +190,7 @@ function int test_json_http() {
 
     let sur = json_string(json_object_get(root, "sur"))
     let sp = sur as ptr
-    if string_length(sur) != 4 or mem.read8(sp) != 0xF0 or mem.read8(sp + 1) != 0x9F or mem.read8(sp + 2) != 0x98 or mem.read8(sp + 3) != 0x80 {
+    if string_length(sur) != 4 or (mem.read8(sp) & 0xFF) != 0xF0 or (mem.read8(sp + 1) & 0xFF) != 0x9F or (mem.read8(sp + 2) & 0xFF) != 0x98 or (mem.read8(sp + 3) & 0xFF) != 0x80 {
         free(sur); json_free(root); return 54
     }
     free(sur)

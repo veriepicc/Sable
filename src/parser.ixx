@@ -2987,10 +2987,22 @@ private:
                 case TokenKind::TypeStr:    pt = PrimitiveType::Str; break;
                 default: return std::nullopt;
             }
+            if (pt == PrimitiveType::I128 || pt == PrimitiveType::U128) {
+                // 128-bit integers are parsed and sized as 16 bytes in types.ixx but
+                // codegen has no 128-bit arithmetic (values live in RAX; all ops are
+                // 64-bit, shifts mask to 6 bits). accepting the types silently
+                // truncates every value to 64 bits, so reject them loudly instead
+                error("i128/u128 types are not supported yet (no 128-bit arithmetic in codegen)");
+                return std::nullopt;
+            }
             base = Type::make_primitive(pt);
         } else if (is_contextual_name_token(current(), true)) {
             Token name = advance();
             if (auto pt = primitive_type_from_name(name.text)) {
+                if (*pt == PrimitiveType::I128 || *pt == PrimitiveType::U128) {
+                    error("i128/u128 types are not supported yet (no 128-bit arithmetic in codegen)");
+                    return std::nullopt;
+                }
                 base = Type::make_primitive(*pt);
             } else {
                 Type t;

@@ -339,7 +339,8 @@ Common primitive and friendly names:
 | `str` / `string` | string |
 | `char` | character |
 | `ptr` / `address` / `pointer` | raw pointer |
-| `i8`..`i128`, `u8`..`u128`, `f32`, `f64` | exact-width / legacy numeric aliases |
+| `i8`..`i64`, `u8`..`u64`, `f32`, `f64` | exact-width / legacy numeric aliases |
+| `i128`, `u128` | reserved, currently rejected (no 128-bit arithmetic in codegen) |
 
 Function types:
 

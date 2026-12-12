@@ -1,0 +1,5 @@
+fn main() -> int {
+    var x: i128 = 1
+    print_int(x as int)
+    return 0
+}

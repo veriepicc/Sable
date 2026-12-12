@@ -20770,11 +20770,18 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
                         if (has_global_slot_) {
                             emit_.push(x64::Reg::RAX);
                             if (!emit_load_global_base_ptr(x64::Reg::RAX)) return false;
-                            x64::Reg val_reg = pick_scratch_reg({x64::Reg::RAX}).value_or(x64::Reg::R11);
-                            emit_.pop(val_reg);
+                            // value sits at [rsp]; if the R11 fallback is bound to a
+                            // live local, save it under the value and restore after
+                            auto val_scratch = pick_scratch_reg({x64::Reg::RAX});
+                            x64::Reg val_reg = val_scratch.value_or(x64::Reg::R11);
+                            bool save_val = !val_scratch && reg_is_bound(val_reg);
+                            if (save_val) emit_.push(val_reg);
+                            emit_.mov_load(val_reg, x64::Reg::RSP, save_val ? 8 : 0);
+                            if (save_val) emit_.add_smart(x64::Reg::RSP, 8);
                             std::int32_t global_offset = 0;
                             if (!checked_global_offset(*global_name, git->second.offset, global_offset)) return false;
                             emit_.mov_store(x64::Reg::RAX, global_offset, val_reg);
+                            if (save_val) emit_.pop(val_reg);
                             return true;
                         }
                         error("global variable storage is unavailable");
@@ -21396,12 +21403,16 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
                     return false;
                 }
                 std::size_t size = struct_it->second.total_size > 0 ? struct_it->second.total_size : 8;
-                auto tmp_reg = pick_scratch_reg({x64::Reg::RAX}).value_or(x64::Reg::R11);
+                auto tmp_scratch = pick_scratch_reg({x64::Reg::RAX});
+                x64::Reg tmp_reg = tmp_scratch.value_or(x64::Reg::R11);
+                bool save_tmp = !tmp_scratch && reg_is_bound(tmp_reg);
+                if (save_tmp) emit_.push(tmp_reg);
                 for (std::size_t offset = 0; offset < size; offset += 8) {
                     auto chunk = static_cast<std::int32_t>(offset);
                     emit_.mov_load(tmp_reg, x64::Reg::RAX, chunk);
                     emit_.mov_store(x64::Reg::RBP, sym->stack_offset + chunk, tmp_reg);
                 }
+                if (save_tmp) emit_.pop(tmp_reg);
                 if (auto bound = lookup_bound_reg(sym)) {
                     emit_.lea(*bound, x64::Reg::RBP, sym->stack_offset);
                 }
@@ -21475,11 +21486,18 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
                 // load base pointer
                 if (!emit_load_global_base_ptr(x64::Reg::RAX)) return false;
                 
-                x64::Reg val_reg = pick_scratch_reg({x64::Reg::RAX}).value_or(x64::Reg::R11);
-                emit_.pop(val_reg);
+                // value sits at [rsp]; same R11-fallback save as the global
+                // field-assign path above
+                auto val_scratch = pick_scratch_reg({x64::Reg::RAX});
+                x64::Reg val_reg = val_scratch.value_or(x64::Reg::R11);
+                bool save_val = !val_scratch && reg_is_bound(val_reg);
+                if (save_val) emit_.push(val_reg);
+                emit_.mov_load(val_reg, x64::Reg::RSP, save_val ? 8 : 0);
+                if (save_val) emit_.add_smart(x64::Reg::RSP, 8);
                 std::int32_t global_offset = 0;
                 if (!checked_global_offset(ident.name, it->second.offset, global_offset)) return false;
                 emit_.mov_store(x64::Reg::RAX, global_offset, val_reg);
+                if (save_val) emit_.pop(val_reg);
                 return true;
             }
             
@@ -24832,7 +24850,10 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         // Generate address into RAX
         if (!generate_expr(*call.args[0])) return false;
         
-        // Read from [RAX] into RAX
+        // Read from [RAX] into RAX. narrow reads are UNSIGNED (zero-extend):
+        // mem.read8 returns a byte value 0..255, matching every stdlib call
+        // site (json/http/text treat bytes opaquely, incl. UTF-8 >= 0x80).
+        // signed narrow access goes through typed pointers (*byte etc.)
         switch (size) {
             case 1:
                 emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0xB6);
@@ -28133,9 +28154,9 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         }
         // Generate address -> RAX
         if (!generate_expr(*call.args[0])) return false;
-        // Read 32-bit value at address and sign-extend: movsxd RAX, [RAX]
-        // For now, use 32-bit load + sign extension
-        // mov eax, [rax] - this zero-extends to 64-bit
+        // narrow reads are unsigned (zero-extend); see generate_dll_mem_read.
+        // the stale comment here once claimed sign-extension was intended,
+        // but the whole stdlib/tests assume byte-value semantics
         emit_.buffer().emit8(0x8B);  // mov r32, r/m32
         emit_.buffer().emit8(0x00);  // ModR/M: [RAX]
         return true;

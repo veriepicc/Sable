@@ -2072,7 +2072,6 @@
     "File": "tests/invalid_float_return_int.sb",
     "ExpectedErrorContains": "type mismatch"
   },
-
   {
     "kind": "reject",
     "Name": "invalid_return_bare_from_value",
@@ -2104,7 +2103,9 @@
     "Name": "test_unread_local_updates",
     "File": "tests/test_unread_local_updates.sb",
     "ExpectedExit": 0,
-    "ExpectedRuntimeOutputContains": ["update ran"]
+    "ExpectedRuntimeOutputContains": [
+      "update ran"
+    ]
   },
   {
     "kind": "stress",
@@ -2123,7 +2124,9 @@
     "Name": "test_virtual_private_buffer",
     "File": "tests/test_virtual_private_buffer.sb",
     "ExpectedExit": 0,
-    "ExpectedRuntimeOutputContains": ["unread iteration ran"]
+    "ExpectedRuntimeOutputContains": [
+      "unread iteration ran"
+    ]
   },
   {
     "kind": "stress",
@@ -2437,5 +2440,18 @@
     "Name": "audit_44_neg_void_ret",
     "File": "tests/audit_repros/audit_44_neg_void_ret.sb",
     "ExpectedErrorContains": "void"
+  },
+  {
+    "kind": "run",
+    "Name": "run_mem_read_narrow",
+    "File": "tests/run_mem_read_narrow.sb",
+    "ExpectedExit": 0,
+    "ExpectedOutput": "65535\n4294967295\n251\nProgram returned: 0"
+  },
+  {
+    "kind": "reject",
+    "Name": "invalid_i128_type",
+    "File": "tests/invalid_i128_type.sb",
+    "ExpectedErrorContains": "not supported yet"
   }
 ]

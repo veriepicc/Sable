@@ -1669,7 +1669,7 @@ function i64 hash_djb2(str text_value) {
     var h = 5381
     var i = 0
     while i < len {
-        h = ((h << 5) + h) + mem.read8(bytes + i)
+        h = ((h << 5) + h) + (mem.read8(bytes + i) & 0xFF)
         i++
     }
     return h
@@ -6344,6 +6344,9 @@ function i64 read(ptr location) {
     return mem_read(location)
 }
 
+// narrow reads (read8/read16/read32) are UNSIGNED: read8 returns a byte
+// value 0..255 (zero-extended), like C unsigned char. use typed pointers
+// (*byte, *short, *i32) when signed narrow access is needed
 function i64 read8(ptr location) {
     return mem_read_i8(location)
 }

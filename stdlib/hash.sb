@@ -68,7 +68,7 @@ function i64 hash_djb2(str text_value) {
     var h = 5381
     var i = 0
     while i < len {
-        h = ((h << 5) + h) + mem.read8(bytes + i)
+        h = ((h << 5) + h) + (mem.read8(bytes + i) & 0xFF)
         i++
     }
     return h
