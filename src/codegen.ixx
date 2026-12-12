@@ -20938,7 +20938,10 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
             }
 
             if (base_sym) {
-                if (!generate_expr(*bin.rhs)) return false;
+                // rhs was already evaluated once at function entry and saved
+                // on the stack above; pop it instead of generating it again
+                // (regenerating re-ran side effects and leaked the saved slot)
+                emit_.pop(x64::Reg::RAX);
                 if (!emit_coerce_rax_to_type(*field_type, bin.rhs.get())) return false;
 
                 if (struct_it->second.is_view) {
@@ -20999,9 +21002,9 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
                 return true;
             }
 
-            // Chained field assignment: a.b.c = value
-            if (!generate_expr(*bin.rhs)) return false;
-            emit_.push(x64::Reg::RAX);
+            // Chained field assignment: a.b.c = value. rhs already sits
+            // saved at [rsp] from the entry evaluation; do not generate it
+            // again (that re-ran side effects and leaked the first slot)
             emit_.sub_imm(x64::Reg::RSP, 8);
             if (!generate_expr(*field.base)) {
                 emit_.add_smart(x64::Reg::RSP, 8);

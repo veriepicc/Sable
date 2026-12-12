@@ -2467,5 +2467,12 @@
     "File": "tests/run_relet_shadow.sb",
     "ExpectedExit": 0,
     "ExpectedOutput": "4609434218613702656\n1075838976\nProgram returned: 0"
+  },
+  {
+    "kind": "run",
+    "Name": "run_field_assign_once",
+    "File": "tests/run_field_assign_once.sb",
+    "ExpectedExit": 0,
+    "ExpectedOutput": "10\n1\n20\n2\nProgram returned: 0"
   }
 ]

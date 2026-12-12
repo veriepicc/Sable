@@ -1,0 +1,22 @@
+struct Node { val: int, next: *Node }
+
+fn bump(state: *int) -> int {
+    state[0] = state[0] + 1
+    return state[0] * 10
+}
+
+fn main() -> int {
+    var s = malloc(8) as *int
+    s[0] = 0
+    let nd = malloc(32) as *Node
+    nd.val = bump(s)
+    print_int(nd.val)
+    print_int(s[0])
+    nd.next = nd
+    nd.val = bump(s)
+    print_int(nd.val)
+    print_int(s[0])
+    free(nd)
+    free(s)
+    return 0
+}
