@@ -1,0 +1,15 @@
+struct Pt { x: int, y: int }
+
+fn sumpt(w: Pt) -> int { return w.x + w.y }
+fn sumptr(w: *Pt) -> int { return w.x + w.y }
+
+fn main() -> int {
+    var w = Pt { x: 10, y: 20 }
+    var m = Pt { x: 1, y: 2 }
+    print_int(sumpt(m))
+    print_int(sumpt(w))
+    let mp = &m
+    print_int(sumptr(mp))
+    print_int(sumptr(&w))
+    return 0
+}

@@ -23020,6 +23020,7 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         // IdentExpr args matching caller symbols) directly with aliased param bindings.
         if (!it->second.is_extern && it->second.decl && it->second.decl->has_body() &&
             !fn_mutates_struct_value_param(it->second) &&
+            !inline_struct_param_name_collides(it->second) &&
             it->second.return_type.is_void() &&
             call.args.size() == it->second.decl->params.size() &&
             it->second.decl->body_ref().size() <= 2 &&
@@ -23398,11 +23399,37 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         return mutates;
     }
 
+    // inlined field reads on a struct param resolve the base name through
+    // the scope chain; if the caller has a same-named struct local (or a
+    // same-named struct global), fields past the first read the CALLER's
+    // box instead of the argument's (sumpt(m) read w.y from caller's w).
+    // never inline across such a collision.
+    [[nodiscard]] bool inline_struct_param_name_collides(const FunctionInfo& info) const {
+        if (!info.decl || !current_scope_) {
+            return false;
+        }
+        for (const auto& param : info.decl->params) {
+            if (Symbol* sym = current_scope_->lookup(param.name)) {
+                if (stack_struct_locals_.contains(sym)) {
+                    return true;
+                }
+            }
+            if (auto git = globals_.find(param.name); git != globals_.end() &&
+                struct_value_copy_name(git->second.type)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     [[nodiscard]] bool should_inline_direct_call(const ast::CallExpr& call, const FunctionInfo& info) const {
         if (info.is_extern || !info.decl || !info.single_use_inline_safe) {
             return false;
         }
         if (fn_mutates_struct_value_param(info)) {
+            return false;
+        }
+        if (inline_struct_param_name_collides(info)) {
             return false;
         }
         if (call.args.size() != info.param_types.size()) {
