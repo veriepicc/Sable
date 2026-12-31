@@ -1,0 +1,5 @@
+class Box { v: int, s: str }
+function int main() {
+    let d = malloc(40) as Box
+    return 0
+}

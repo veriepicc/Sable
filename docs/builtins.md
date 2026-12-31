@@ -64,6 +64,13 @@ Low-level allocation:
 | `memset(dst, byte, size)` | fill memory |
 | `memcmp(a, b, size)` | compare memory |
 
+Byte reads: `(p as *byte)[i]` is an `i8` — it **sign-extends** (`0xFF` reads as `-1`).
+For unsigned bytes use `(p as *ubyte)[i]` or mask: `((p as *byte)[i]) as int & 0xFF`.
+Shifting a byte-loaded value widens correctly (`<<` promotes to 64-bit).
+
+Casting heap memory to a class or struct is rejected: `malloc(n) as Box` would
+copy into a by-value stack box and leak the allocation. Raw layouts are `view`s.
+
 Recommended memory surface for new code:
 
 ```c

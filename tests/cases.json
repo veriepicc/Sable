@@ -2557,5 +2557,17 @@
     "Name": "invalid_syscall_too_few_args",
     "File": "tests/invalid_syscall_too_few_args.sb",
     "ExpectedErrorContains": "sys_call requires nr"
+  },
+  {
+    "kind": "stress",
+    "Name": "test_shift_integer_promotion",
+    "File": "tests/test_shift_integer_promotion.sb",
+    "ExpectedExit": 0
+  },
+  {
+    "kind": "reject",
+    "Name": "invalid_malloc_cast_to_class",
+    "File": "tests/invalid_malloc_cast_to_class.sb",
+    "ExpectedErrorContains": "cannot cast malloc memory to class/struct"
   }
 ]

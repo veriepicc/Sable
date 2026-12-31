@@ -1,0 +1,46 @@
+function int main() {
+    let h = malloc(8)
+    memset(h, 0, 8)
+    (h as *byte)[0] = 65
+    (h as *byte)[1] = 255
+    (h as *byte)[2] = 0xF0
+    // the original bug: byte-loaded value shifted left truncated to 0
+    let a = (h as *byte)[0]
+    if (a << 16) != 4259840 { print("FAIL i8 shl: "); print_int(a << 16); return 1 }
+    // unsigned byte: 255 << 8 must be 65280
+    let ub = malloc(8) as *ubyte
+    ub[0] = 255
+    let u = ub[0]
+    if (u << 8) != 65280 { print("FAIL u8 shl: "); print_int(u << 8); return 2 }
+    if u != 255 { print("FAIL u8 load: "); print_int(u); return 3 }
+    // shr on a negative i8 must still sign-extend (arithmetic): 0xF0 as i8 = -16, -16 >> 1 = -8
+    let neg = (h as *byte)[2]
+    if (neg >> 1) != -8 { print("FAIL i8 shr sign: "); print_int(neg >> 1); return 4 }
+    // shr on u8 is logical: 0xF0 >> 1 = 120
+    ub[1] = 0xF0
+    if (ub[1] >> 1) != 120 { print("FAIL u8 shr logical: "); print_int(ub[1] >> 1); return 5 }
+    // narrow + and * still narrow-truncate (unchanged semantics): 200+100 as u8 = 44
+    ub[2] = 200
+    let sum = ub[2] + 100
+    print("ub[2]="); print_int(ub[2]); print(" sum="); print_int(sum); print(" sum==44:"); print_int(sum == 44); print("\n")
+    if sum != 44 { print("FAIL u8 add should still be narrow (44): "); print_int(sum); return 6 }
+    // short / ushort
+    let s = malloc(8) as *short
+    s[0] = 1000
+    if (s[0] << 20) != 1048576000 { print("FAIL i16 shl: "); print_int(s[0] << 20); return 7 }
+    // int (32-bit) shifted: 1 << 40 must not vanish
+    let i32p = malloc(8) as *int
+    i32p[0] = 1
+    if (i32p[0] << 40) != 1099511627776 { print("FAIL i32 shl: "); print_int(i32p[0] << 40); return 8 }
+    // the real-world case from rodent: r<<16 | g<<8 | b
+    let r = (h as *byte)[0]   // 65
+    let g = ub[0]             // 255
+    let b = (h as *byte)[0]   // 65
+    let packed = (r << 16) | (g << 8) | b
+    if packed != 0x41FF41 { print("FAIL pack: "); print_hex(packed); return 9 }
+    // non-narrow shifts still fine
+    var big = 1
+    if (big << 40) != 1099511627776 { return 10 }
+    print("all shift promotion checks passed\n")
+    return 0
+}

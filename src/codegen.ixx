@@ -17255,7 +17255,7 @@ emit_.vmovdqu32_zmm_load(*zmm, x64::Reg::R10);
                 return false;
             }
             // type-context guard for the comparison so unsigned-aware cc is selected
-            BinaryOpTypeGuard cond_guard(this, pick_binary_operand_type(*bin->lhs, *bin->rhs));
+            BinaryOpTypeGuard cond_guard(this, pick_binary_operand_type_for_op(*bin));
             // float and value-struct comparisons can't use the integer cmp fast paths
             bool is_struct_eq_cmp = false;
             if (bin->op == ast::BinaryExpr::Op::Eq || bin->op == ast::BinaryExpr::Op::Ne) {
@@ -18798,7 +18798,7 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         }
 
         if (auto* bin = std::get_if<ast::BinaryExpr>(&expr.kind)) {
-            BinaryOpTypeGuard type_guard(this, pick_binary_operand_type(*bin->lhs, *bin->rhs));
+            BinaryOpTypeGuard type_guard(this, pick_binary_operand_type_for_op(*bin));
             if (!validate_binary_operands(*bin)) {
                 return false;
             }
@@ -19047,6 +19047,22 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
                     if (!known) {
                         error_unknown_type("cast target type", *named);
                         return false;
+                    }
+                    // `malloc(n) as SomeClass` is always wrong: classes/structs are
+                    // by-value stack boxes here, so the cast copies whatever the pointer
+                    // points at into a fresh box and the allocation leaks. raw memory
+                    // overlays are what views are for.
+                    if (auto it = structs_.find(resolved); it != structs_.end() && !it->second.is_view) {
+                        if (auto* call = std::get_if<ast::CallExpr>(&e.expr->kind); call && call->callee) {
+                            if (auto cn = resolve_call_target_name(*call); cn && *cn == "malloc") {
+                                error(std::format(
+                                    "cannot cast malloc memory to class/struct '{}': it is a by-value "
+                                    "stack type, so this would copy and leak the allocation. declare a "
+                                    "'view {}' for the raw layout instead, or build it with a literal.",
+                                    resolved, resolved));
+                                return false;
+                            }
+                        }
                     }
                 }
                 if (!generate_expr(*e.expr)) {
@@ -20226,8 +20242,19 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
             }
             return false;
         };
-        if (bin.op == ast::BinaryExpr::Op::Shl || bin.op == ast::BinaryExpr::Op::Shr) {
-            if (is_useful(lhs_t)) return lhs_t;
+        if (bin.op == ast::BinaryExpr::Op::Shl || bin.op == ast::BinaryExpr::Op::Shr || bin.op == ast::BinaryExpr::Op::ShlAssign || bin.op == ast::BinaryExpr::Op::ShrAssign) {
+            if (is_useful(lhs_t)) {
+                // integer promotion: a narrow operand shifted must widen, never truncate.
+                // `byte_val << 16` builds a wider value; truncating to 8 bits would zero it.
+                // the result keeps the operand's signedness (matters for Shr) at 64-bit width.
+                if (lhs_t->is_integer() && lhs_t->size_bytes() < 8) {
+                    Type promoted;
+                    if (type_is_unsigned(*lhs_t)) promoted.kind = PrimitiveType::U64;
+                    else promoted.kind = PrimitiveType::I64;
+                    return promoted;
+                }
+                return lhs_t;
+            }
             return std::nullopt;
         }
         if (lhs_t && (lhs_t->is_float() || (rhs_t && rhs_t->is_float()))) {
@@ -20237,6 +20264,15 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         if (is_useful(lhs_t)) return lhs_t;
         if (is_useful(rhs_t)) return rhs_t;
         return std::nullopt;
+    }
+
+    // op-aware: shifts go through the promoting overload, everything else through the operand picker.
+    [[nodiscard]] std::optional<Type> pick_binary_operand_type_for_op(const ast::BinaryExpr& bin) {
+        if (bin.op == ast::BinaryExpr::Op::Shl || bin.op == ast::BinaryExpr::Op::Shr ||
+            bin.op == ast::BinaryExpr::Op::ShlAssign || bin.op == ast::BinaryExpr::Op::ShrAssign) {
+            return pick_binary_operand_type(bin);
+        }
+        return pick_binary_operand_type(*bin.lhs, *bin.rhs);
     }
 
     [[nodiscard]] bool generate_binary(const ast::BinaryExpr& bin) {
@@ -20266,7 +20302,7 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
             if (is_useful(rhs_t)) return rhs_t;
             return std::nullopt;
         };
-        BinaryOpTypeGuard type_guard(this, pick_binary_operand_type(*bin.lhs, *bin.rhs));
+        BinaryOpTypeGuard type_guard(this, pick_binary_operand_type_for_op(bin));
 
         // reject string/char operands for arithmetic, bitwise and ordering ops.
         // these currently fall through to raw pointer arithmetic and miscompile
@@ -28358,7 +28394,7 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         }
 
         if (auto* bin = std::get_if<ast::BinaryExpr>(&expr.kind)) {
-            BinaryOpTypeGuard type_guard(this, pick_binary_operand_type(*bin->lhs, *bin->rhs));
+            BinaryOpTypeGuard type_guard(this, pick_binary_operand_type_for_op(*bin));
             std::int64_t rhs_imm = 0;
             if (!try_get_i64_immediate(*bin->rhs, rhs_imm) || !supports_binary_rhs_imm(bin->op, rhs_imm)) {
                 return false;

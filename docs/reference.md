@@ -322,6 +322,14 @@ These are intentionally rejected today:
 
 ## Types
 
+Narrow integer types (`byte`/`ubyte`/`short`/`ushort`/`int`/`uint`) keep their
+width through `+ - * & | ^` — the result truncates back to the operand width.
+**Shifts are different:** `<<` and `>>` promote a narrow left operand to 64-bit
+first (C's integer promotion rule), because shifting is how wider values are
+built. `(p as *ubyte)[i] << 8` gives the full shifted value, not a zeroed byte.
+A `byte` (`i8`) shifted right stays arithmetic (sign-extending); `ubyte` is
+logical.
+
 Common primitive and friendly names:
 
 | Name | Meaning |
