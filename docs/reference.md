@@ -472,6 +472,17 @@ extern fn Sleep(int ms) -> int
 extern function int GetTickCount()
 ```
 
+## Raw kernel access
+
+`sys_call(nr, a1, a2, a3, a4, a5, a6) -> int` performs a raw kernel call. Pass all
+seven arguments (`0` for unused). Errors return negative.
+
+- Linux (`--elf`): `nr` is the literal x86-64 syscall number, args map to `rdi rsi rdx r10 r8 r9`.
+- Windows (`--exe`/`--dll`): `nr` is a sable-defined literal — `1` open, `2` read, `3` write, `4` close, `5` ioctl — routed onto `CreateFileA` / `ReadFile` / `WriteFile` / `CloseHandle` / `DeviceIoControl` at compile time.
+- `--uefi` / `--bios`: rejected.
+
+Details: [syscall.md](syscall.md).
+
 ## Useful notes
 
 - Semicolons are optional in most day-to-day code.

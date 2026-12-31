@@ -37,6 +37,9 @@ Sable is built around a simple idea: the language should stay expressive while t
 
 - emits native EXEs
 - emits native DLLs with `--dll`
+- emits standalone Linux x86-64 ELF64 binaries with `--elf`
+- emits bootable UEFI x86-64 applications with `--uefi`
+- exposes the kernel directly with `sys_call` (raw syscalls on Linux, routed Win32 on Windows)
 - uses `--run` as a real EXE-native-image path
 - supports mixed syntax in one file
   `function int add(int a, int b) { ... }`
@@ -86,6 +89,7 @@ Compile-verified examples that match the current compiler.
 | [concurrency.md](concurrency.md) | `spawn`, `await`, `parallel for`, atomics |
 | [dll.md](dll.md) | DLL-specific behavior and native output notes |
 | [debugger.md](debugger.md) | debug sections and healing runtime |
+| [syscall.md](syscall.md) | `sys_call`: raw kernel access on Linux and Windows |
 
 | [simd.md](simd.md) | AVX2 and AVX-512 SIMD intrinsics |
 
@@ -100,6 +104,8 @@ src/
   ast.ixx        AST and validation
   codegen.ixx    x64 code generation
   pe.ixx         PE image generation
+  elf.ixx        ELF64 image generation + linux syscall shims
+  uefi.ixx       UEFI / BIOS image generation
   project.ixx    sable.project loading
   types.ixx      shared types
   errors.ixx     diagnostics helpers

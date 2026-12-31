@@ -1,0 +1,29 @@
+// sys_call on linux: raw syscall surface. nr is the real x86-64 number.
+// returns -errno on failure. args: (nr, a1, a2, a3, a4, a5, a6); pass 0 for unused.
+fn sys_write(fd: int, buf: ptr, len: int) -> int => sys_call(1, fd, buf, len, 0, 0, 0)
+fn sys_read(fd: int, buf: ptr, len: int) -> int => sys_call(0, fd, buf, len, 0, 0, 0)
+fn sys_open(path: str, flags: int) -> int => sys_call(257, -100, path, flags, 0, 0, 0)
+fn sys_close(fd: int) -> int => sys_call(3, fd, 0, 0, 0, 0, 0)
+fn sys_getpid() -> int => sys_call(39, 0, 0, 0, 0, 0, 0)
+fn sys_ioctl(fd: int, nr: int, arg: ptr) -> int => sys_call(16, fd, nr, arg, 0, 0, 0)
+
+function int main() {
+    if sys_getpid() <= 0 { return 1 }
+    let msg = "hello from raw write(2)\n"
+    if sys_write(1, msg as ptr, 24) != 24 { return 2 }
+
+    let fd = sys_open("/proc/self/status", 0)
+    if fd < 0 { return 3 }
+    let buf = malloc(64)
+    memset(buf, 0, 64)
+    let got = sys_read(fd, buf, 63)
+    sys_close(fd)
+    if got <= 0 { return 4 }
+    if (buf as *byte)[0] != 'N' { return 5 }   // "Name:"
+    free(buf)
+
+    // ENOENT = 2, EBADF = 9
+    if sys_open("/nope/does/not/exist", 0) != -2 { return 6 }
+    if sys_close(999) != -9 { return 7 }
+    return 0
+}

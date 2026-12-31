@@ -1,0 +1,4 @@
+// nr 99 has no win32 mapping
+function int main() {
+    return sys_call(99, 0, 0, 0, 0, 0, 0)
+}

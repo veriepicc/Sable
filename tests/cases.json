@@ -2509,5 +2509,53 @@
     "File": "tests/run_inline_param_collide.sb",
     "ExpectedExit": 0,
     "ExpectedOutput": "3\n30\n3\n30\nProgram returned: 0"
+  },
+  {
+    "kind": "stress",
+    "Name": "test_syscall_elf",
+    "File": "tests/test_syscall_elf.sb",
+    "ExpectedExit": 0,
+    "skip_on_exe": "raw linux syscall numbers (openat/getpid) are elf-only"
+  },
+  {
+    "kind": "stress",
+    "Name": "test_syscall_elf_stress",
+    "File": "tests/test_syscall_elf_stress.sb",
+    "ExpectedExit": 0,
+    "skip_on_exe": "raw linux syscall numbers (mmap/gettid) are elf-only"
+  },
+  {
+    "kind": "stress",
+    "Name": "test_syscall_pe",
+    "File": "tests/test_syscall_pe.sb",
+    "ExpectedExit": 0,
+    "skip_on_elf": "abstract nr 1-4 on windows map to CreateFileA/ReadFile/WriteFile; windows path C:\\Users\\Public"
+  },
+  {
+    "kind": "stress",
+    "Name": "test_syscall_pe_ioctl",
+    "File": "tests/test_syscall_pe_ioctl.sb",
+    "ExpectedExit": 0,
+    "skip_on_elf": "DeviceIoControl on \\\\.\\PhysicalDrive0 is windows-only"
+  },
+  {
+    "kind": "reject",
+    "Name": "invalid_syscall_nr_nonliteral",
+    "File": "tests/invalid_syscall_nr_nonliteral.sb",
+    "ExpectedErrorContains": "needs a literal nr",
+    "skip_on_elf": "rejects only on windows; on elf the nr is a raw linux syscall number"
+  },
+  {
+    "kind": "reject",
+    "Name": "invalid_syscall_nr_unmapped",
+    "File": "tests/invalid_syscall_nr_unmapped.sb",
+    "ExpectedErrorContains": "not mapped on windows",
+    "skip_on_elf": "rejects only on windows; on elf the nr is a raw linux syscall number"
+  },
+  {
+    "kind": "reject",
+    "Name": "invalid_syscall_too_few_args",
+    "File": "tests/invalid_syscall_too_few_args.sb",
+    "ExpectedErrorContains": "sys_call requires nr"
   }
 ]

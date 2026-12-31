@@ -80,6 +80,16 @@ Use `alloc_console()` only when:
 
 Produces `tool.dll`. `main()` still runs, but it runs from the DLL startup path.
 
+### Linux ELF and UEFI
+
+```text
+> sable --elf hello.sb      -> standalone Linux x86-64 ELF64 (static, no libc)
+> sable --uefi hello.sb     -> bootable UEFI x86-64 .efi application
+```
+
+On Linux the only OS access is `sys_call(nr, a1..a6)` — raw syscall numbers, no libc.
+See [syscall.md](syscall.md).
+
 ## Projects
 
 ```c

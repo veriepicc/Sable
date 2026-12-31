@@ -1,0 +1,39 @@
+// sys_call on linux: full 6-arg width (mmap), concurrency, and error paths.
+fn sys_mmap(addr: int, len: int, prot: int, flags: int, fd: int, off: int) -> int => sys_call(9, addr, len, prot, flags, fd, off)
+fn sys_munmap(addr: int, len: int) -> int => sys_call(11, addr, len, 0, 0, 0, 0)
+fn sys_write(fd: int, buf: ptr, len: int) -> int => sys_call(1, fd, buf, len, 0, 0, 0)
+fn sys_open(path: str, flags: int) -> int => sys_call(257, -100, path, flags, 0, 0, 0)
+
+fn worker(n: int) -> int {
+    // 20000x: gettid (186) minus a failing openat (-2 each) => tid*20000 + 40000, positive and thread-distinct
+    var acc = 0
+    for i in range(0, 20000) {
+        acc = acc + sys_call(186, 0, 0, 0, 0, 0, 0)
+        acc = acc - sys_open("/nope", 0)
+    }
+    return acc
+}
+
+function int main() {
+    // mmap anon rw needs all 6 args; offset must land in r9 or this is EINVAL
+    let p = sys_mmap(0, 4096, 3, 0x22, -1, 0)
+    if p < 0 { return 1 }
+    memset(p as ptr, 0x41, 6)
+    (p as *byte)[6] = 10
+    if sys_write(1, p as ptr, 7) != 7 { return 2 }
+    if sys_munmap(p, 4096) != 0 { return 3 }
+
+    var x = 0
+    for i in range(0, 10000) { x = x + sys_call(39, 0, 0, 0, 0, 0, 0) }
+    if x <= 0 { return 4 }
+
+    let h0 = spawn worker(0)
+    let h1 = spawn worker(1)
+    let r0 = await h0
+    let r1 = await h1
+    if r0 <= 0 || r1 <= 0 { return 5 }
+    // threads differ by exactly their tid delta * 20000; must be nonzero and a multiple of 20000
+    let d = r1 - r0
+    if d == 0 || d % 20000 != 0 { return 6 }
+    return 0
+}

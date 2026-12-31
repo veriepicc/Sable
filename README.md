@@ -69,6 +69,8 @@ All three can appear in the same file.
 
 Beyond the basic syntax, there are structs, classes and methods, enums, imports, and project files. Function pointers are typed, threads use `spawn` / `await`, and parallel loops and atomics are available directly. The standard library is organized by module.
 
+For tools that need the operating system itself, `sys_call` reaches the kernel with no runtime in between: raw x86-64 syscalls on Linux (`--elf`), routed onto Win32 on Windows (`1` open, `2` read, `3` write, `4` close, `5` ioctl). See [docs/syscall.md](docs/syscall.md).
+
 ## Build and Run
 
 Build the compiler once, then use `sable.exe` directly:

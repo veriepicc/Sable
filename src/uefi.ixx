@@ -785,6 +785,7 @@ private:
         set_slot(iat_idx::HeapFree, off_free);
         set_slot(iat_idx::Sleep, off_sleep);
         set_slot(iat_idx::ExitProcess, off_exit);
+        set_slot(iat_idx::SysCall, off_ret0);  // no kernel in uefi; codegen rejects sys_call here anyway
         detail::emit8(code, 0xC3);
 
         if (code.size() > user_code_offset) {
@@ -1218,6 +1219,7 @@ private:
         set_slot(iat_idx::HeapAlloc, off_alloc);
         set_slot(iat_idx::HeapFree, off_ret1);
         set_slot(iat_idx::ExitProcess, off_exit);
+        set_slot(iat_idx::SysCall, off_ret0);  // no kernel in uefi; codegen rejects sys_call here anyway
         detail::emit8(code, 0xC3);
 
         if (code.size() > user_code_offset) throw std::overflow_error("BIOS shims overflow");

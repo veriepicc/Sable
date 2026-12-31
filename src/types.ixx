@@ -174,7 +174,8 @@ namespace iat_idx {
     constexpr std::size_t GetLastError           = 32;
     constexpr std::size_t GetCurrentProcess      = 33;
     constexpr std::size_t FreeConsole            = 34;
-    constexpr std::size_t Count                  = 35;
+    constexpr std::size_t SysCall                = 35;
+    constexpr std::size_t Count                  = 36;
 }
 
 namespace iat {
@@ -213,6 +214,7 @@ namespace iat {
     constexpr std::size_t GetLastError           = iat_slot(iat_idx::GetLastError);
     constexpr std::size_t GetCurrentProcess      = iat_slot(iat_idx::GetCurrentProcess);
     constexpr std::size_t FreeConsole            = iat_slot(iat_idx::FreeConsole);
+    constexpr std::size_t SysCall                = iat_slot(iat_idx::SysCall);
 }
 
 struct IatFixup {

@@ -1528,6 +1528,7 @@ private:
             }},
             {"malloc",          [this](const ast::CallExpr& c) { return generate_builtin_one_arg(c, as_void(rt_.malloc_fn)); }},
             {"free",            [this](const ast::CallExpr& c) { return generate_builtin_one_arg(c, as_void(rt_.free_fn)); }},
+            {"sys_call",        [this](const ast::CallExpr& c) { return generate_sys_call(c); }},
             {"array_new",       [this](const ast::CallExpr& c) { return generate_builtin_one_arg(c, as_void(rt_.array_new)); }},
             {"new_array",       [this](const ast::CallExpr& c) { return generate_builtin_one_arg(c, as_void(rt_.array_new)); }},
             {"array_get",       [this](const ast::CallExpr& c) { return generate_builtin_two_arg(c, as_void(rt_.array_get)); }},
@@ -27409,6 +27410,160 @@ void emit_bool_result(std::uint8_t cc, x64::Reg dst = x64::Reg::RAX) {
         return true;
     }
     
+    // sys_call(nr, a1, a2, a3, a4, a5, a6) -> raw kernel call. returns -errno on failure.
+    //
+    // elf: nr is the real linux x86-64 syscall number; slot 35 is a trampoline
+    //      that shuffles win64 regs into the kernel ABI and executes `syscall`.
+    // pe:  nr is sable-abstract and dispatched at compile time onto real win32:
+    //        1 open  -> CreateFileA(path, access, 0, 0, OPEN_EXISTING, 0, 0)
+    //        2 read  -> ReadFile(h, buf, len, &n, 0)
+    //        3 write -> WriteFile(h, buf, len, &n, 0)
+    //        4 close -> CloseHandle(h)
+    //        5 ioctl -> DeviceIoControl(h, code, in, inlen, out, outlen, &n)
+    //      anything else is a compile error on pe (no kernel to hide it in).
+    [[nodiscard]] bool generate_sys_call(const ast::CallExpr& call) {
+        constexpr std::size_t N = 7;
+        if (call.args.size() < N) {
+            error("sys_call requires nr, a1, a2, a3, a4, a5, a6 (pass 0 for unused)");
+            return false;
+        }
+        if (is_uefi_output() || is_bios_output()) {
+            error("sys_call has no kernel to call in freestanding output");
+            return false;
+        }
+
+        if (is_elf_output()) {
+            for (std::size_t i = N; i-- > 0;) {
+                if (!generate_raw_call_arg_for_push(*call.args[i], N - 1 - i)) return false;
+            }
+            // stack: [rsp]=nr [rsp+8]=a1 [+16]=a2 [+24]=a3 [+32]=a4 [+40]=a5 [+48]=a6
+            emit_.pop(x64::Reg::RCX);  // nr
+            emit_.pop(x64::Reg::RDX);  // a1
+            emit_.pop(x64::Reg::R8);   // a2
+            emit_.pop(x64::Reg::R9);   // a3
+            // [rsp]=a4 [rsp+8]=a5 [rsp+16]=a6, 16-aligned. win64 callee wants
+            // a4@+0x28 a5@+0x30 a6@+0x38 from call-rsp with shadow [0,0x28):
+            // reserve 0x40, slide the three down.
+            emit_.sub_imm(x64::Reg::RSP, 0x40);
+            for (std::int32_t k = 0; k < 3; ++k) {
+                emit_.mov_load(x64::Reg::RAX, x64::Reg::RSP, 0x40 + 8 * k);
+                emit_.mov_store(x64::Reg::RSP, 0x28 + 8 * k, x64::Reg::RAX);
+            }
+            emit_iat_call_raw(iat::SysCall);
+            emit_.add_smart(x64::Reg::RSP, 0x40 + 24);
+            return true;
+        }
+
+        // ---- pe / dll: route by abstract nr onto win32 ----
+        std::optional<std::int64_t> nr_lit;
+        if (const auto* l = std::get_if<ast::LiteralExpr>(&call.args[0]->kind)) {
+            if (const auto* i = std::get_if<std::int64_t>(&l->value)) nr_lit = *i;
+            else if (const auto* u = std::get_if<std::uint64_t>(&l->value)) nr_lit = static_cast<std::int64_t>(*u);
+        }
+        if (!nr_lit) {
+            error("sys_call on windows needs a literal nr (1 open, 2 read, 3 write, 4 close, 5 ioctl)");
+            return false;
+        }
+        switch (*nr_lit) {
+            case 1: {  // open(path, access) -> handle
+                if (!generate_raw_call_arg_for_push(*call.args[1], 0)) return false;
+                if (!generate_raw_call_arg_for_push(*call.args[2], 1)) return false;
+                emit_.pop(x64::Reg::RDX);           // access
+                emit_.pop(x64::Reg::RCX);           // path
+                emit_.xor_(x64::Reg::R8, x64::Reg::R8);   // share=0
+                emit_.xor_(x64::Reg::R9, x64::Reg::R9);   // security=0
+                emit_.sub_imm(x64::Reg::RSP, 0x30);
+                // disposition: write access -> CREATE_ALWAYS (2), read-only -> OPEN_EXISTING (3).
+                // rdx still holds access here; rcx holds path.
+                emit_.mov_imm64(x64::Reg::RAX, 3);         // OPEN_EXISTING
+                // if (access & 0x40000000) disp = 2  -> cmp rdx,0 ; js sets SF if bit31 set (GENERIC_WRITE=0x40000000 is bit30, so use bt)
+                emit_.mov_imm64(x64::Reg::R10, 2);
+                emit_.buffer().emit8(0x48); emit_.buffer().emit8(0x0F); emit_.buffer().emit8(0xBA); emit_.buffer().emit8(0xE2); emit_.buffer().emit8(0x1E); // bt rdx, 30
+                emit_.buffer().emit8(0x73); emit_.buffer().emit8(0x03);  // jnc +3 (bit clear -> keep 3)
+                emit_.mov(x64::Reg::RAX, x64::Reg::R10);   // disp = 2
+                emit_.mov_store(x64::Reg::RSP, 0x20, x64::Reg::RAX);
+                emit_.mov_imm64(x64::Reg::RAX, 0x80);
+                emit_.mov_store(x64::Reg::RSP, 0x28, x64::Reg::RAX); // dwFlagsAndAttributes = FILE_ATTRIBUTE_NORMAL
+                emit_.xor_(x64::Reg::RAX, x64::Reg::RAX);
+                emit_.mov_store(x64::Reg::RSP, 0x30, x64::Reg::RAX); // hTemplateFile = NULL
+                emit_iat_call_raw(iat::CreateFileA);
+                emit_.add_smart(x64::Reg::RSP, 0x30);
+                return true;  // INVALID_HANDLE_VALUE (-1) stays negative
+            }
+            case 2:   // read(h, buf, len) -> n
+            case 3: { // write(h, buf, len) -> n
+                const std::size_t slot = (*nr_lit == 2) ? iat::ReadFile : iat::WriteFile;
+                for (std::size_t i = 3; i >= 1; --i) {
+                    if (!generate_raw_call_arg_for_push(*call.args[i], 3 - i)) return false;
+                }
+                emit_.pop(x64::Reg::RCX);           // h
+                emit_.pop(x64::Reg::RDX);           // buf
+                emit_.pop(x64::Reg::R8);            // len
+                emit_.sub_imm(x64::Reg::RSP, 0x30);
+                emit_.xor_(x64::Reg::RAX, x64::Reg::RAX);
+                emit_.mov_store(x64::Reg::RSP, 0x20, x64::Reg::RAX); // lpOverlapped = NULL (5th param)
+                emit_.mov_store(x64::Reg::RSP, 0x28, x64::Reg::RAX); // n = 0
+                emit_.lea(x64::Reg::R9, x64::Reg::RSP, 0x28);        // lpNumberOfBytes = &n
+                emit_iat_call_raw(slot);
+                // BOOL in rax; on failure return -1, else the byte count
+                emit_.mov_load(x64::Reg::RCX, x64::Reg::RSP, 0x28);
+                emit_.test(x64::Reg::RAX, x64::Reg::RAX);
+                emit_.buffer().emit8(0x74); emit_.buffer().emit8(0x03);  // jz +3 -> failure (rax == 0)
+                emit_.mov(x64::Reg::RAX, x64::Reg::RCX);                 // (3 bytes)
+                emit_.buffer().emit8(0xEB); emit_.buffer().emit8(0x0A);  // jmp +10 (over mov rax, imm64)
+                emit_.mov_imm64(x64::Reg::RAX, static_cast<std::uint64_t>(-1));  // failure
+                emit_.add_smart(x64::Reg::RSP, 0x30);
+                return true;
+            }
+            case 4: { // close(h) -> 0
+                if (!generate_expr(*call.args[1])) return false;
+                emit_.mov(x64::Reg::RCX, x64::Reg::RAX);
+                emit_.sub_imm(x64::Reg::RSP, 0x28);
+                emit_iat_call_raw(iat::CloseHandle);
+                emit_.xor_(x64::Reg::RAX, x64::Reg::RAX);
+                emit_.add_smart(x64::Reg::RSP, 0x28);
+                return true;
+            }
+            case 5: { // ioctl(h, code, in, inlen, out, outlen) -> bytes
+                for (std::size_t i = 6; i >= 1; --i) {
+                    if (!generate_raw_call_arg_for_push(*call.args[i], 6 - i)) return false;
+                }
+                // [rsp]=h [+8]=code [+16]=in [+24]=inlen [+32]=out [+40]=outlen
+                emit_.pop(x64::Reg::RCX);  // h
+                emit_.pop(x64::Reg::RDX);  // code
+                emit_.pop(x64::Reg::R8);   // in
+                emit_.pop(x64::Reg::R9);   // inlen
+                // after 4 pops: [rsp]=out [rsp+8]=outlen. reserve 0x48:
+                //   +0x20 lpOutBuffer, +0x28 nOutBufferSize, +0x30 lpBytesReturned -> +0x40,
+                //   +0x38 lpOverlapped = NULL, +0x40 scratch for the returned count.
+                emit_.sub_imm(x64::Reg::RSP, 0x48);
+                emit_.mov_load(x64::Reg::RAX, x64::Reg::RSP, 0x48);  // out
+                emit_.mov_store(x64::Reg::RSP, 0x20, x64::Reg::RAX);
+                emit_.mov_load(x64::Reg::RAX, x64::Reg::RSP, 0x50);  // outlen
+                emit_.mov_store(x64::Reg::RSP, 0x28, x64::Reg::RAX);
+                emit_.xor_(x64::Reg::RAX, x64::Reg::RAX);
+                emit_.mov_store(x64::Reg::RSP, 0x40, x64::Reg::RAX); // count = 0
+                emit_.lea(x64::Reg::RAX, x64::Reg::RSP, 0x40);
+                emit_.mov_store(x64::Reg::RSP, 0x30, x64::Reg::RAX); // lpBytesReturned = &count
+                emit_.xor_(x64::Reg::RAX, x64::Reg::RAX);
+                emit_.mov_store(x64::Reg::RSP, 0x38, x64::Reg::RAX); // lpOverlapped = NULL
+                emit_iat_call_raw(iat::SysCall);  // DeviceIoControl
+                // BOOL in rax; success -> bytes returned, else -1
+                emit_.mov_load(x64::Reg::RCX, x64::Reg::RSP, 0x40);
+                emit_.test(x64::Reg::RAX, x64::Reg::RAX);
+                emit_.buffer().emit8(0x74); emit_.buffer().emit8(0x03);  // jz +3 -> failure (rax == 0)
+                emit_.mov(x64::Reg::RAX, x64::Reg::RCX);                 // success: rax = count (3 bytes)
+                emit_.buffer().emit8(0xEB); emit_.buffer().emit8(0x0A);  // jmp +10 (over mov rax, imm64)
+                emit_.mov_imm64(x64::Reg::RAX, static_cast<std::uint64_t>(-1));  // failure: rax = -1
+                emit_.add_smart(x64::Reg::RSP, 0x48 + 0x30);
+                return true;
+            }
+            default:
+                error(std::format("sys_call nr {} is not mapped on windows (1 open, 2 read, 3 write, 4 close, 5 ioctl)", *nr_lit));
+                return false;
+        }
+    }
+
     [[nodiscard]] bool generate_dll_virtual_alloc(const ast::CallExpr& call) {
         // virtual_alloc(addr, size, type, protect) -> ptr
         // VirtualAlloc(lpAddress, dwSize, flAllocationType, flProtect)

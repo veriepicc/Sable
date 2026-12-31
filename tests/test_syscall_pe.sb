@@ -1,0 +1,25 @@
+// sys_call on windows: sable-abstract nr's routed onto win32 at compile time.
+// 1 open (path, access) 2 read (h, buf, len) 3 write (h, buf, len) 4 close (h)
+// access uses GENERIC_* (0x80000000 read, 0x40000000 write); write-access opens CREATE_ALWAYS.
+function int main() {
+    var path = "C:\\Users\\Public\\sable_syscall_test.txt"
+    var out = sys_call(1, path, 0x40000000, 0, 0, 0, 0)
+    if out == -1 { return 1 }
+    var buf = malloc(64)
+    memset(buf, 0x41, 19)
+    (buf as *byte)[19] = 10
+    var w = sys_call(3, out, buf, 20, 0, 0, 0)
+    sys_call(4, out, 0, 0, 0, 0, 0)
+    if w != 20 { return 2 }
+
+    var h = sys_call(1, path, 0x80000000, 0, 0, 0, 0)
+    if h == -1 { return 3 }
+    memset(buf, 0, 64)
+    var r = sys_call(2, h, buf, 63, 0, 0, 0)
+    sys_call(4, h, 0, 0, 0, 0, 0)
+    if r != 20 { return 4 }
+    if (buf as *byte)[0] != 65 { return 5 }
+    if (buf as *byte)[19] != 10 { return 6 }
+    free(buf)
+    return 0
+}

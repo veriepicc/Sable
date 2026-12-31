@@ -78,6 +78,35 @@ function int main() {
 }
 ```
 
+## Kernel access
+
+| Builtin | Meaning |
+|--------|---------|
+| `sys_call(nr, a1, a2, a3, a4, a5, a6)` | raw syscall on Linux, routed Win32 on Windows |
+
+`sys_call` is the escape hatch to the operating system with no runtime in between.
+Pass all seven arguments (`0` for unused). Errors are negative (`-errno` on Linux,
+`-1` on Windows). On Linux `nr` is the real x86-64 syscall number. On Windows `nr`
+is one of five sable-defined numbers (`1` open, `2` read, `3` write, `4` close,
+`5` ioctl) and must be a literal. Freestanding output rejects it.
+
+```c
+import mem
+
+fn sys_getpid() -> int => sys_call(39, 0, 0, 0, 0, 0, 0)
+fn sys_write(fd: int, buf: ptr, len: int) -> int => sys_call(1, fd, buf, len, 0, 0, 0)
+
+function int main() {
+    print_int(sys_getpid())
+    let msg = "hi\n"
+    sys_write(1, msg as ptr, 3)
+    return 0
+}
+```
+
+See [syscall.md](syscall.md) for the full surface, the Windows mapping table, and
+the calling-convention notes.
+
 ## FFI and process helpers
 
 | Builtin | Meaning |

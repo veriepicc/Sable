@@ -1,0 +1,16 @@
+import mem
+// sys_call(5, ...) on windows is DeviceIoControl(h, code, in, inlen, out, outlen) -> bytes returned.
+// IOCTL_STORAGE_GET_DEVICE_NUMBER on PhysicalDrive0: output {DeviceType, DeviceNumber, PartitionNumber}.
+function int main() {
+    var h = sys_call(1, "\\\\.\\PhysicalDrive0", 0, 0, 0, 0, 0)
+    if h == -1 { return 1 }
+    var out = malloc(64)
+    memset(out, 0, 64)
+    var r = sys_call(5, h, 0x2D1080, 0, 0, out, 12)
+    sys_call(4, h, 0, 0, 0, 0, 0)
+    if r != 12 { return 2 }
+    // DeviceNumber (second DWORD) must be 0 for PhysicalDrive0
+    if mem.read32(out + 4) != 0 { return 3 }
+    free(out)
+    return 0
+}

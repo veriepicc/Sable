@@ -218,6 +218,7 @@ constexpr const char* iat_functions[] = {
     "GetLastError",                 // 32
     "GetCurrentProcess",            // 33
     "FreeConsole",                  // 34
+    "DeviceIoControl",              // 35 (sys_call shim target on windows)
 };
 
 constexpr std::size_t iat_func_count = sizeof(iat_functions) / sizeof(iat_functions[0]);

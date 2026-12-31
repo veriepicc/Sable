@@ -1791,6 +1791,27 @@ private:
             emit8(code, 0x5E); emit8(code, 0x5F); emit8(code, 0xC3);
         }
 
+        // 32. sys_call(rcx=nr, rdx=a1, r8=a2, r9=a3, [rsp+0x28]=a4, [rsp+0x30]=a5, [rsp+0x38]=a6)
+        //     -> raw linux x86-64 syscall. nr is the real syscall number so
+        //     .sb code reaches the whole kernel surface. returns -errno on failure.
+        //     stack args (caller +0x28/+0x30/+0x38) sit at callee +0x40/+0x48/+0x50
+        //     after push rdi; push rsi and the return address (+0x18).
+        std::uint64_t fn_sys_call = addr_here();
+        {
+            emit8(code, 0x57); emit8(code, 0x56);                                     // push rdi; push rsi
+            emit8(code, 0x4C); emit8(code, 0x8B); emit8(code, 0x54); emit8(code, 0x24); emit8(code, 0x40); // mov r10, [rsp+0x40]  (a4)
+            emit8(code, 0x48); emit8(code, 0x89); emit8(code, 0xD7);                   // mov rdi, rdx  (a1)
+            emit8(code, 0x4C); emit8(code, 0x89); emit8(code, 0xC6);                   // mov rsi, r8   (a2)
+            emit8(code, 0x4C); emit8(code, 0x89); emit8(code, 0xCA);                   // mov rdx, r9   (a3) -- r8/r9 free
+            emit8(code, 0x4C); emit8(code, 0x8B); emit8(code, 0x44); emit8(code, 0x24); emit8(code, 0x48); // mov r8,  [rsp+0x48]  (a5)
+            emit8(code, 0x4C); emit8(code, 0x8B); emit8(code, 0x4C); emit8(code, 0x24); emit8(code, 0x50); // mov r9,  [rsp+0x50]  (a6)
+            emit8(code, 0x48); emit8(code, 0x89); emit8(code, 0xC8);                   // mov rax, rcx  (nr)
+            emit8(code, 0x0F); emit8(code, 0x05);                                     // syscall
+            // kernel already returns -errno in rax; pass it through untouched
+            emit8(code, 0x5E); emit8(code, 0x5F);                                     // pop rsi; pop rdi
+            emit8(code, 0xC3);
+        }
+
         // populate all 32 slots
         shim_addrs.fill(stub_ret0);
         shim_addrs[iat_idx::CreateThread] = fn_create_thread;
@@ -1828,6 +1849,7 @@ private:
         shim_addrs[iat_idx::GetLastError] = stub_ret0;
         shim_addrs[iat_idx::GetCurrentProcess] = stub_ret1;
         shim_addrs[iat_idx::FreeConsole] = stub_ret1;
+        shim_addrs[iat_idx::SysCall] = fn_sys_call;
     }
 
     std::vector<std::uint8_t> build_code(

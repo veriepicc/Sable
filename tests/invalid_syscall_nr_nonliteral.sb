@@ -1,0 +1,5 @@
+// on windows the sys_call nr must be a literal: routing to win32 happens at compile time
+function int main() {
+    var nr = 2
+    return sys_call(nr, 0, 0, 0, 0, 0, 0)
+}
